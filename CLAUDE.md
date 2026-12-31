@@ -1,6 +1,9 @@
 # Aturan proyek KOF-Switch (dari pemilik repo)
 
 - Render memakai **MesaBO2-Switch** (Vulkan NVK). Simulasi PC memakai Vulkan yang sama lewat SwiftShader. Bukan OpenGL/deko3d.
+- Render dibagi dua: `gsvk/` = inti umum GS->Vulkan (tidak boleh menyebut KOF, bisa dipakai game PS2 lain sebagai
+  referensi, ada README cara memakainya) dan `profil/kof/` = jalan pintas khusus KOF (bisa dimatikan, game tetap tampil).
+  Panggilan ke GPU dipisah supaya backend lain bisa ditambahkan nanti.
 - Panggilan antarfungsi langsung ke target, tidak lewat tabel (`tools/susun_panggilan.py` wajib melaporkan sisa 0).
 - Resolusi internal wajib 2x dan semua efek harus keluar. Tidak boleh turun otomatis. Clock tidak disentuh.
 - `lemasterxar5/celosia-nx` **hanya referensi** saat macet atau ada bug/glitch. Salin seperlunya untuk mengatasi masalah
