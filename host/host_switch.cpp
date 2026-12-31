@@ -120,6 +120,7 @@ extern "C" Result __wrap_threadCreate(Thread *t, ThreadFunc f, void *a, void *me
 u32 __nx_applet_type = AppletType_Application;   // memori aplikasi penuh
 
 extern "C" void __libnx_exception_handler(ThreadExceptionDump *);
+u64 g_ramTamu = 0;                       // awal RAM tamu, untuk laporan jatuh
 #include "profil_switch.h"
 
 extern std::unique_ptr<GSRasterBackend> (*g_buatPerender)();
@@ -137,7 +138,7 @@ int main(int, char **)
         static PS2Runtime rt;
         if (!rt.initialize("KOF-Switch")) std::printf("[mulai] runtime gagal\n");
         else if (!rt.loadELF(elf)) std::printf("[mulai] ELF gagal dimuat\n");
-        else { if (kofOpsi().rekam) perekam::mulai(); rt.run(); hasil = 0; perekam::selesai(); }
+        else { g_ramTamu = reinterpret_cast<u64>(rt.memory().getRDRAM()); if (kofOpsi().rekam) perekam::mulai(); rt.run(); hasil = 0; perekam::selesai(); }
     } catch (const std::exception &e) { std::printf("[mulai] exception: %s\n", e.what()); }
     catch (...) { std::printf("[mulai] exception tak dikenal\n"); }
     perekam::selesai(); std::fflush(stdout); fsdevCommitDevice("sdmc");
@@ -159,7 +160,8 @@ extern "C" { alignas(16) u8 __nx_exception_stack[0x8000]; u64 __nx_exception_sta
 extern "C" void __libnx_exception_handler(ThreadExceptionDump *c)
 {
     const u64 base = reinterpret_cast<u64>(&__libnx_exception_handler);
-    std::printf("[crash] sebab=%x alamat=%lx pc=dasar%+ld lr=dasar%+ld\n", c->error_desc, c->far.x,
+    // esr = jenis kesalahan (izin/terjemahan/perataan); ram = jarak alamat dari awal RAM tamu 32 MB
+    std::printf("[crash] sebab=%x esr=%x ram%+ld alamat=%lx pc=dasar%+ld lr=dasar%+ld\n", c->error_desc, c->esr, long(c->far.x - g_ramTamu), c->far.x,
                 long(c->pc.x - base), long(c->lr.x - base));
     u64 fp = c->fp.x;
     for (int i = 0; i < 16 && fp && !(fp & 7); ++i) {

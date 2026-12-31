@@ -623,6 +623,121 @@ index 67c8184..825ad3c 100644
      void commitReadyPipelines();
      void advanceOneCycle();
      void advanceTo(uint64_t targetCycle);
+diff --git a/ps2xRuntime/include/runtime/salinan_io.h b/ps2xRuntime/include/runtime/salinan_io.h
+new file mode 100644
+index 0000000..b12a2d5
+--- /dev/null
++++ b/ps2xRuntime/include/runtime/salinan_io.h
+@@ -0,0 +1,109 @@
++// Baca/tulis berkas lewat buffer perantara milik host.
++// Di Horizon halaman buffer dikunci kernel selama fsFileRead/Write. Bila buffernya RAM tamu, thread lain (thread grafis
++// yang sedang membaca tekstur) jatuh dengan data abort. Karena itu RAM tamu tidak pernah diserahkan langsung ke sistem berkas.
++#pragma once
++#include <algorithm>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <memory>
++#include <mutex>
++#include <new>
++#include <string>
++#include <unordered_map>
++
++namespace salinan_io
++{
++    inline constexpr size_t kBesar = 256u << 10;
++    struct Penyangga
++    {
++        std::mutex kunci;
++        uint8_t *p = new (std::align_val_t(4096)) uint8_t[kBesar];
++    };
++    inline Penyangga &penyangga()
++    {
++        static Penyangga b;
++        return b;
++    }
++    inline size_t baca(void *tujuan, size_t n, FILE *f)
++    {
++        Penyangga &b = penyangga();
++        std::lock_guard<std::mutex> l(b.kunci);
++        size_t jumlah = 0;
++        while (jumlah < n)
++        {
++            const size_t k = std::min(n - jumlah, kBesar), r = std::fread(b.p, 1u, k, f);
++            std::memcpy(static_cast<uint8_t *>(tujuan) + jumlah, b.p, r);
++            jumlah += r;
++            if (r < k)
++                break;
++        }
++        return jumlah;
++    }
++    inline size_t tulis(const void *asal, size_t n, FILE *f)
++    {
++        Penyangga &b = penyangga();
++        std::lock_guard<std::mutex> l(b.kunci);
++        size_t jumlah = 0;
++        while (jumlah < n)
++        {
++            const size_t k = std::min(n - jumlah, kBesar);
++            std::memcpy(b.p, static_cast<const uint8_t *>(asal) + jumlah, k);
++            const size_t r = std::fwrite(b.p, 1u, k, f);
++            jumlah += r;
++            if (r < k)
++                break;
++        }
++        return jumlah;
++    }
++
++    // Berkas disc: tetap terbuka dan dibaca per jendela 256 KB. Dulu dibuka ulang di setiap pembacaan sektor.
++    class Disc
++    {
++    public:
++        // Hasil = byte terbaca; -1 bila berkas tidak bisa dibuka.
++        int64_t baca(const std::string &jalur, uint64_t mulai, uint8_t *tujuan, size_t n)
++        {
++            std::lock_guard<std::mutex> l(m_kunci);
++            Berkas &b = m_berkas[jalur];
++            if (!b.f)
++            {
++                b.f = std::fopen(jalur.c_str(), "rb");
++                if (!b.f)
++                    return -1;
++                std::setvbuf(b.f, nullptr, _IONBF, 0);
++                b.isi.reset(new (std::align_val_t(4096)) uint8_t[kBesar]);
++            }
++            size_t jumlah = 0;
++            while (jumlah < n)
++            {
++                const uint64_t di = mulai + jumlah;
++                if (di < b.awal || di >= b.awal + b.panjang)
++                {
++                    b.awal = di & ~uint64_t(2047);
++                    b.panjang = 0;
++                    if (std::fseek(b.f, static_cast<long>(b.awal), SEEK_SET) != 0)
++                        break;
++                    b.panjang = std::fread(b.isi.get(), 1u, kBesar, b.f);
++                    if (di >= b.awal + b.panjang)
++                        break;
++                }
++                const size_t k = std::min<uint64_t>(n - jumlah, b.awal + b.panjang - di);
++                std::memcpy(tujuan + jumlah, b.isi.get() + (di - b.awal), k);
++                jumlah += k;
++            }
++            return static_cast<int64_t>(jumlah);
++        }
++
++    private:
++        struct Hapus { void operator()(uint8_t *p) const { ::operator delete[](p, std::align_val_t(4096)); } };
++        struct Berkas { FILE *f = nullptr; uint64_t awal = 0; size_t panjang = 0; std::unique_ptr<uint8_t[], Hapus> isi; };
++        std::mutex m_kunci;
++        std::unordered_map<std::string, Berkas> m_berkas;
++    };
++    inline Disc &disc()
++    {
++        static Disc d;
++        return d;
++    }
++}
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 index 2ded06e..5b3b964 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
@@ -831,11 +946,86 @@ index f6f3e41..1501f5b 100644
  
          struct CdReadArgs
          {
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Common.h b/ps2xRuntime/src/lib/Kernel/Stubs/Common.h
+index 76a237d..599da0f 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/Common.h
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/Common.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "ps2_stubs.h"
++#include "runtime/salinan_io.h"
+ #include "ps2_log.h"
+ #include "ps2_runtime.h"
+ #include "ps2_runtime_macros.h"
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
+index 6eaafc7..3f9583f 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
+@@ -412,22 +412,14 @@ namespace
+             return true;
+         }
+ 
+-        std::memset(dst, 0, byteCount);
+-        std::ifstream file(path, std::ios::binary);
+-        if (!file.is_open())
++        const int64_t terbaca = salinan_io::disc().baca(path.string(), offsetBytes, dst, byteCount);
++        if (terbaca < 0)
+         {
+             g_lastCdError = -1;
+             return false;
+         }
+-
+-        file.seekg(static_cast<std::streamoff>(offsetBytes), std::ios::beg);
+-        if (!file.good())
+-        {
+-            g_lastCdError = -1;
+-            return false;
+-        }
+-
+-        file.read(reinterpret_cast<char *>(dst), static_cast<std::streamsize>(byteCount));
++        if (static_cast<size_t>(terbaca) < byteCount)
++            std::memset(dst + terbaca, 0, byteCount - static_cast<size_t>(terbaca));
+         g_lastCdError = 0;
+         return true;
+     }
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/LibC.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/LibC.cpp
+index 743ede1..c19d198 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/LibC.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/LibC.cpp
+@@ -1,3 +1,4 @@
++#include "runtime/salinan_io.h"
+ #include "Common.h"
+ #include "LibC.h"
+ #include "ps2_log.h"
+@@ -800,7 +801,7 @@ namespace ps2_stubs
+ 
+         if (hostPtr && fp && size > 0 && count > 0)
+         {
+-            items_read = ::fread(hostPtr, size, count, fp);
++            items_read = salinan_io::baca(hostPtr, size_t(size) * count, fp) / size;
+         }
+         else
+         {
+@@ -826,7 +827,7 @@ namespace ps2_stubs
+ 
+         if (hostPtr && fp && size > 0 && count > 0)
+         {
+-            items_written = ::fwrite(hostPtr, size, count, fp);
++            items_written = salinan_io::tulis(hostPtr, size_t(size) * count, fp) / size;
+         }
+         else
+         {
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
-index 564d873..d165991 100644
+index 564d873..c8c1f46 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
-@@ -822,7 +822,8 @@ namespace ps2_stubs
+@@ -1,3 +1,4 @@
++#include "runtime/salinan_io.h"
+ #include "Common.h"
+ #include "MemoryCard.h"
+ 
+@@ -822,7 +823,8 @@ namespace ps2_stubs
                          }
  
                          const size_t entryCount =
@@ -845,6 +1035,24 @@ index 564d873..d165991 100644
                          if (entryCount == 0u || tableAddr == 0u)
                          {
                              result = static_cast<int32_t>(entryCount);
+@@ -1068,7 +1070,7 @@ namespace ps2_stubs
+             }
+             else
+             {
+-                const size_t bytesRead = std::fread(dst, 1u, static_cast<size_t>(size), it->second.file);
++                const size_t bytesRead = salinan_io::baca(dst, static_cast<size_t>(size), it->second.file);
+                 result = std::ferror(it->second.file) ? kMcResultDeniedPermit : static_cast<int32_t>(bytesRead);
+                 if (std::ferror(it->second.file))
+                 {
+@@ -1289,7 +1291,7 @@ namespace ps2_stubs
+             }
+             else
+             {
+-                const size_t bytesWritten = std::fwrite(src, 1u, static_cast<size_t>(size), it->second.file);
++                const size_t bytesWritten = salinan_io::tulis(src, static_cast<size_t>(size), it->second.file);
+                 result = std::ferror(it->second.file) ? kMcResultDeniedPermit : static_cast<int32_t>(bytesWritten);
+                 if (!std::ferror(it->second.file))
+                 {
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
 index 21b7659..c332cd7 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
@@ -1293,6 +1501,24 @@ index 70af41d..bf9b23e 100644
      const size_t write = m_writeIndex.load(std::memory_order_relaxed);
      const size_t read = m_readIndex.load(std::memory_order_acquire);
      const size_t free = m_capacity - 1u - (write + m_capacity - read) % m_capacity;
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+index 113b1b2..bdd13b1 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
++++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+@@ -1,3 +1,4 @@
++#include "runtime/salinan_io.h"
+ #include "ps2_iop_host.h"
+ 
+ #include "ps2_runtime.h"
+@@ -382,7 +383,7 @@ bool PS2IopHostAdapter::readHostFile(uint64_t handle,
+ 
+     bytesRead = size == 0u
+                     ? 0u
+-                    : std::fread(destination, 1u, size, it->second.stream);
++                    : salinan_io::baca(destination, size, it->second.stream);
+     if (bytesRead < size && std::ferror(it->second.stream))
+     {
+         std::clearerr(it->second.stream);
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
 index 95f0c19..55aa35c 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
@@ -2272,6 +2498,33 @@ index e60e0ba..32656b8 100644
  
      if (m_debugUiInitialized && m_debugUiShutdownCallback)
      {
+diff --git a/ps2xRuntime/src/lib/ps2_vfs.cpp b/ps2xRuntime/src/lib/ps2_vfs.cpp
+index aff25e6..644c0ac 100644
+--- a/ps2xRuntime/src/lib/ps2_vfs.cpp
++++ b/ps2xRuntime/src/lib/ps2_vfs.cpp
+@@ -1,3 +1,4 @@
++#include "runtime/salinan_io.h"
+ #include "runtime/ps2_vfs.h"
+ 
+ #include "runtime/ps2_memory.h"
+@@ -27,7 +28,7 @@ namespace
+         {
+             if ((!destination && size != 0u) || !m_file)
+                 return -1;
+-            const size_t bytes = std::fread(destination, 1u, size, m_file);
++            const size_t bytes = salinan_io::baca(destination, size, m_file);
+             if (bytes < size && std::ferror(m_file))
+             {
+                 std::clearerr(m_file);
+@@ -40,7 +41,7 @@ namespace
+         {
+             if ((!source && size != 0u) || !m_file)
+                 return -1;
+-            const size_t bytes = std::fwrite(source, 1u, size, m_file);
++            const size_t bytes = salinan_io::tulis(source, size, m_file);
+             if (bytes < size && std::ferror(m_file))
+             {
+                 std::clearerr(m_file);
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 index f872edd..975e625 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp

@@ -84,3 +84,12 @@ else()
   add_executable(kof ${RT}/src/main.cpp host/host_sim.cpp host/layar_sim.cpp host/profil_sim.cpp host/awas_sim.cpp $<TARGET_OBJECTS:game> $<TARGET_OBJECTS:vu>)
   target_link_libraries(kof PRIVATE gsvk rt Threads::Threads ${CMAKE_DL_LIBS})
 endif()
+
+# Simulasi dengan AddressSanitizer untuk runtime dan perender: cmake -DUJI_ASAN=ON
+option(UJI_ASAN "periksa memori (simulasi)" OFF)
+if(UJI_ASAN AND NOT SWITCH)
+  foreach(t rt gsvk)
+    target_compile_options(${t} PRIVATE -fsanitize=address -fno-omit-frame-pointer -g1)
+  endforeach()
+  target_link_options(kof PRIVATE -fsanitize=address)
+endif()
