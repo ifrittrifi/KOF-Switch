@@ -69,7 +69,7 @@ const Atur &atur() { static const Atur a = baca(); return a; }
 
 constexpr uint32_t kPemain = 0x817DC0, kLangkah = 0x1C0;    // darah +BC/+C0, tahan +C4/+C5, persen +C6, stok +C8/+C9
 constexpr uint32_t kKomputer = 0x8190D0;                     // [i] != 0: pemain i digerakkan komputer
-struct Minta { int sisa = 0; uint32_t bintang = 0; bool lama[2]{}; } g_minta[2];   // tombol pintas jurus per pemain
+struct Minta { int sisa = 0; uint32_t bintang = 0; bool lama[2]{}, dibuka = false; } g_minta[2];   // tombol pintas jurus per pemain
 float g_sisaStok[2], g_sisaTahan[2];     // pecahan yang belum genap 1 satuan meteran
 
 // Tabel karakter: 38 baris x 0x30 bait sesudah nama; bait 0 = terbuka, 1 = profil, sisanya warna.
@@ -103,17 +103,18 @@ uint32_t stokDiminta(const uint8_t *m, uint32_t f)
 }
 
 // Ada jurus yang tidak tercantum di pohon perintah: buat simpul sendiri di RAM kosong (0x7F000) dan panggil nomornya.
-uint32_t simpulLangsung(uint8_t *m, uint32_t pemain, uint32_t j)
+uint32_t simpulLangsung(uint8_t *m, uint32_t pemain, uint32_t j, uint32_t prioritas = 0x14)
 {
     const uint32_t e = 0x7F000 + pemain * 16;
     kofTulis<uint32_t>(m, e, 0x00100000); kofTulis<uint32_t>(m, e + 4, 4);      // syarat 0x10: di darat; kelas 4: super
-    kofTulis<uint32_t>(m, e + 8, ~0u); kofTulis<uint32_t>(m, e + 12, 0xFF001400u | j);
+    kofTulis<uint32_t>(m, e + 8, ~0u); kofTulis<uint32_t>(m, e + 12, 0xFF000000u | prioritas << 8 | j);
     return e;
 }
 
 struct Cari {
     uint8_t *m; R5900Context *ctx; PS2Runtime *rt;
     uint32_t cmd, tabel, konteks, bintang;
+    uint32_t dari = 0xFF;                  // kuda-kuda yang harus sedang berjalan (simpul +F = 80 + nomor)
     // Pohon perintah: u16 jumlah, lalu simpul 16 bait {tombol, syarat, kelas, .., +8 cabang, +C indeks jurus}.
     bool telusur(uint32_t pohon, int dalam)
     {
@@ -124,7 +125,11 @@ struct Cari {
             if (j == 0xFF) {
                 const uint32_t o = kofBaca<uint32_t>(m, e + 8);
                 if (o && o != ~0u && telusur(e + o, dalam + 1)) return true;
-            } else if (j < 0x80 && stokDiminta(m, kofBaca<uint32_t>(m, tabel + j * 8 + 4)) == bintang && boleh(e)) return true;
+            } else if (j < 0x80 && stokDiminta(m, kofBaca<uint32_t>(m, tabel + j * 8 + 4)) == bintang) {
+                if (boleh(e)) return true;
+                const uint32_t b = m[(e + 15) & PS2_RAM_MASK];
+                if (b >= 0x80 && b < 0xFF) dari = b - 0x80;
+            }
         }
         return false;
     }
@@ -158,6 +163,16 @@ void kofKaitPerintah(uint8_t *m, R5900Context *ctx, PS2Runtime *rt)
     kofTulis<uint16_t>(m, konteks + 0xC, 0xD);
     Cari c{m, ctx, rt, cmd, kofBaca<uint32_t>(m, objek + 0xC4), konteks, bintang};
     bool jadi = c.telusur(kofBaca<uint32_t>(m, cmd + 0x1C), 0);
+    if (!jadi && c.dari != 0xFF) {
+        // Hanya sah dari sebuah kuda-kuda: jalankan jurus pembukanya, bintang 2/3 menyusul begitu game mengizinkan.
+        // Chae Lim: kuda-kuda 4 dimasuki lewat Tidal Wave Whap (18), lalu Furious Feet of the Phoenix (24). Jurus itu
+        // jurus balasan: ia menunggu +-1 detik dan rangkaian tendangannya baru keluar bila lawan memukul.
+        const uint32_t b = c.tabel == 0x6E5710 && c.dari == 4 ? 18 : c.dari;
+        if (!g_minta[i].dibuka && c.boleh(simpulLangsung(m, i, b, 1))) {
+            std::printf("[cheat] bintang %u: pemain %u pembuka %u\n", bintang, i + 1, b);
+            g_minta[i].dibuka = true; g_minta[i].sisa = 90; m[stok] = uint8_t(lama); return;
+        }
+    } else
     for (uint32_t j = 0; j < 40 && !jadi; ++j)
         jadi = stokDiminta(m, kofBaca<uint32_t>(m, c.tabel + j * 8 + 4)) == bintang && c.boleh(simpulLangsung(m, i, j));
     if (jadi) {
@@ -183,7 +198,7 @@ void kofCheat(uint8_t *m, uint64_t vsync)
         const bool kini[2] = {a.l3 && IsGamepadButtonDown(int(i), GAMEPAD_BUTTON_LEFT_THUMB),
                               a.r3 && IsGamepadButtonDown(int(i), GAMEPAD_BUTTON_RIGHT_THUMB)};
         for (uint32_t b = 0; b < 2; ++b) {                    // ingat 20 bingkai: keluar begitu keadaan mengizinkan
-            if (kini[b] && !t.lama[b]) { t.sisa = 20; t.bintang = 2 + b; }
+            if (kini[b] && !t.lama[b]) { t.sisa = 20; t.bintang = 2 + b; t.dibuka = false; }
             t.lama[b] = kini[b];
         }
         const uint32_t p = kPemain + i * kLangkah;
