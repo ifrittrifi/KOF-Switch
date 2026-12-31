@@ -26,7 +26,6 @@ Analog kiri atau tombol arah = gerak. B/A/Y/X = silang/bulat/kotak/segitiga menu
 | l3_chae_selalu_serang | true | bintang 2 Chae Lim lewat L3 selalu menyerang; `false` = jurus balasan seperti aslinya |
 | fps | true | penghitung FPS di kiri atas |
 | widescreen | true | 16:9 di semua layar: sudut pandang 3D dilebarkan, HUD menempel ke tepi, menu tetap di tengah dengan latar dan bingkai disambung sampai tepi. Model, tulisan, dan ikon tidak ditarik |
-| suara_jepang | true | suara karakter selalu bahasa Jepang, apa pun pilihan VOICESTYLE di menu; false = ikut menu |
 | rekam | true | perekam kinerja `KOF-Switch.profil` (maks. 24 MB, ditulis ulang tiap main) |
 
 ## Susunan
