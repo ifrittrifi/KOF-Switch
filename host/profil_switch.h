@@ -12,7 +12,7 @@ inline Catat *g_isi = nullptr; inline Thread g_t; inline std::atomic<bool> g_jal
 inline void utama(void *)
 {
     FILE *f = std::fopen("/switch/KOF-Switch/KOF-Switch.profil", "wb"); if (!f) return;
-    std::fprintf(f, "KOFPROF1 %-22s", KOF_VERSI); size_t n = 0, total = 0; int nama = 0;
+    std::fprintf(f, "KOFPROF1 %-23s", KOF_VERSI); size_t n = 0, total = 0; int nama = 0;
     const s64 dasar = reinterpret_cast<s64>(&__libnx_exception_handler); const u64 awal = armGetSystemTick(); u64 detik = 0;
     static ThreadContext c;
     while (g_jalan && total < (24u << 20) / sizeof(Catat)) {

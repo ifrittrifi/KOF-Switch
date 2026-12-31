@@ -1,6 +1,7 @@
 // gsvk: perender GS (PS2) -> Vulkan, umum untuk game PS2 hasil PS2Recomp. Lihat gsvk/README.md.
 // Tidak ada pengetahuan tentang game tertentu di folder ini; jalan pintas per game masuk lewat GsvkProfil.
 #pragma once
+#include <utility>
 #ifndef VK_NO_PROTOTYPES
 #define VK_NO_PROTOTYPES
 #endif
@@ -29,6 +30,11 @@ struct GsvkProfil {
     virtual bool lebar(uint64_t) { return false; }
     // Selama lebar: gambar 2D bertekstur di bidang terdepan (HUD) dirapatkan ke tengah supaya tidak ikut melebar.
     virtual bool rapatkan2d() { return true; }
+    // Letak satu primitif 2D pada layar 16:9 (kotak dalam koordinat 640 x 448). Skala mendatar selalu 1:1 terhadap tegak;
+    // hanya Regang yang memanjangkan bagian polos di antara sabuk().first dan sabuk().second (dicerminkan di sisi kanan).
+    enum class Letak { Tengah, Kiri, Kanan, Regang, Utuh };
+    virtual Letak letak2d(float x0, float, float x1, float) { return x1 - x0 < 636 ? Letak::Tengah : Letak::Utuh; }
+    virtual std::pair<float, float> sabuk() { return {0.f, 320.f}; }
 };
 struct GsvkAturan {
     int skala = 2;                         // kelipatan resolusi; tidak pernah diturunkan sendiri

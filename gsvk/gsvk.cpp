@@ -597,10 +597,53 @@ private:
         if (m_lewat) return;
         ++H.prim;
         GSVertex w[3];
-        if (m_rapat && m_st.context.frame.fbw == 10 && n <= 3 && v[0].z >= m_zDepan && v[n - 1].z >= m_zDepan) {
-            float a = v[0].x, b = a; for (int i = 1; i < n; ++i) { a = std::min(a, v[i].x); b = std::max(b, v[i].x); }
-            if (b - a < 636) { for (int i = 0; i < n; ++i) { w[i] = v[i]; w[i].x = m_ox + 320 + (v[i].x - m_ox - 320) * 0.75f; } v = w; }
+#ifdef GSVK_UJI_LAMBAT
+        static const char *hd = std::getenv("GSVK_HUD");
+        if (hd && uint64_t(std::atoll(hd)) == H.frame && m_st.context.frame.fbw == 10 && v[0].z >= m_zDepan) {
+            std::fprintf(stderr, "[hud] t%d n%d s%d tme%d tbp %x psm %x abe%d", int(t), n, int(sambung), int(m_st.prim.tme), m_st.context.tex0.tbp0, m_st.context.tex0.psm, int(m_st.prim.abe));
+            for (int i = 0; i < n; ++i) std::fprintf(stderr, " | %.0f,%.0f", v[i].x - m_ox, v[i].y - m_oy);
+            std::fprintf(stderr, "\n");
         }
+#endif
+        if (m_rapat && m_st.context.frame.fbw == 10 && n <= 3 && v[0].z >= m_zDepan && v[n - 1].z >= m_zDepan) {
+            float a = v[0].x, b = a, c = v[0].y, d = c; for (int i = 1; i < n; ++i) { a = std::min(a, v[i].x); b = std::max(b, v[i].x); c = std::min(c, v[i].y); d = std::max(d, v[i].y); }
+            const GsvkProfil::Letak l = m_r.profil->letak2d(a - m_ox, c - m_oy, b - m_ox, d - m_oy);
+            if (l == GsvkProfil::Letak::Regang) return regang(v, n, t);
+            if (l != GsvkProfil::Letak::Utuh) {
+                const float g = l == GsvkProfil::Letak::Kiri ? 0.f : l == GsvkProfil::Letak::Kanan ? 160.f : 80.f;
+                for (int i = 0; i < n; ++i) { w[i] = v[i]; w[i].x = m_ox + g + (v[i].x - m_ox) * 0.75f; } v = w;
+            }
+        }
+        bentuk(v, n, t, sambung);
+    }
+    // Potong pada batas sabuk lalu geser tiap potongan: ujung menempel ke tepi layar, tengah tetap, sabuk memanjang.
+    void regang(const GSVertex *v, int n, GSPrimType t)
+    {
+        const std::pair<float, float> k = m_r.profil->sabuk(); const float A = k.first, B = k.second, batas[7] = {-1e6f, A, B, 640 - B, 640 - A, 1e6f, 0};
+        const auto petakan = [&](float x) {
+            const bool kanan = x > 320; if (kanan) x = 640 - x;
+            const float y = x <= A ? x * .75f : x >= B ? x * .75f + 80 : A * .75f + (x - A) * ((B - A) * .75f + 80) / (B - A);
+            return kanan ? 640 - y : y;
+        };
+        if (n < 3) { GSVertex w[2] = {v[0], v[n - 1]}; for (GSVertex &e : w) e.x = m_ox + petakan(e.x - m_ox); return bentuk(w, n, t, false); }
+        const auto antara = [](const GSVertex &a, const GSVertex &b, float x) {
+            const float f = (x - a.x) / (b.x - a.x); GSVertex r = a; const auto c = [f](auto p, auto q) { return float(p) + (float(q) - float(p)) * f; };
+            r.x = x; r.y = c(a.y, b.y); r.s = c(a.s, b.s); r.t = c(a.t, b.t); r.q = c(a.q, b.q); r.u = decltype(r.u)(c(a.u, b.u)); r.v = decltype(r.v)(c(a.v, b.v));
+            r.r = uint8_t(c(a.r, b.r) + .5f); r.g = uint8_t(c(a.g, b.g) + .5f); r.b = uint8_t(c(a.b, b.b) + .5f); r.a = uint8_t(c(a.a, b.a) + .5f); return r;
+        };
+        for (int z = 0; z < 5; ++z) {
+            GSVertex p[2][8]; int np = 3, s = 0; for (int i = 0; i < 3; ++i) p[0][i] = v[i];
+            for (int sisi = 0; sisi < 2 && np; ++sisi) {
+                const float x = m_ox + batas[z + sisi]; const auto dalam = [&](const GSVertex &e) { return sisi ? e.x <= x : e.x >= x; };
+                int m = 0; for (int i = 0; i < np; ++i) { const GSVertex &a = p[s][i], &b = p[s][(i + 1) % np]; if (dalam(a)) p[s ^ 1][m++] = a; if (dalam(a) != dalam(b)) p[s ^ 1][m++] = antara(a, b, x); }
+                np = m; s ^= 1;
+            }
+            for (int i = 0; i < np; ++i) p[s][i].x = m_ox + petakan(p[s][i].x - m_ox);
+            for (int i = 2; i < np; ++i) { const GSVertex w[3] = {p[s][0], p[s][i - 1], p[s][i]}; bentuk(w, 3, GS_PRIM_TRIANGLE, false); }
+        }
+    }
+    void bentuk(const GSVertex *v, int n, GSPrimType t, bool sambung)
+    {
         if (t == GS_PRIM_SPRITE) return sprite(v[0], v[1]);
         if (n < 3) return garis(v, n);
         float x0 = std::min({v[0].x, v[1].x, v[2].x}) - m_ox, x1 = std::max({v[0].x, v[1].x, v[2].x}) - m_ox, y0 = std::min({v[0].y, v[1].y, v[2].y}) - m_oy, y1 = std::max({v[0].y, v[1].y, v[2].y}) - m_oy;

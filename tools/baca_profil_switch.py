@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Baca KOF-Switch.profil dari Switch: baca_profil_switch.py KOF-Switch.profil KOF-Switch.map.gz [vsync_awal vsync_akhir] [banyak]"""
 import bisect, collections, gzip, struct, sys
-b = open(sys.argv[1], 'rb').read(); print(b[:32].decode('latin1').strip())
+b = open(sys.argv[1], 'rb').read()
+if b[:16].endswith(b'48ef36c'): b = b[:31] + b' ' + b[31:]   # build 48ef36c menulis kepala 31 byte
+print(b[:32].decode('latin1').strip())
 nama, alamat, dasar = [], [], None
 for l in gzip.open(sys.argv[2], 'rt', errors='replace'):
     p = l.rstrip('\n').split(' ', 2)
