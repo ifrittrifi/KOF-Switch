@@ -2,7 +2,7 @@
 //   KOF_DETIK=60          berhenti setelah sekian detik
 //   KOF_POTRET=dir:detik  simpan potret .ppm tiap sekian detik
 //   KOF_TEKAN=60:4000,63:4000   detik:bit (heksadesimal), ditahan 0,2 detik
-// Bit: urutan standar PS2: 0001 select 0008 start 0010 atas 0020 kanan 0040 bawah 0080 kiri
+// Bit: urutan standar PS2: 0001 select 0002 L3 0004 R3 0008 start 0010 atas 0020 kanan 0040 bawah 0080 kiri
 //      0100 L2 0200 R2 0400 L1 0800 R1 1000 segitiga 2000 bulat 4000 silang 8000 kotak
 #include "raylib.h"
 #include <algorithm>
@@ -134,6 +134,8 @@ bool IsGamepadButtonDown(int pad, int b)
     case GAMEPAD_BUTTON_LEFT_TRIGGER_2: m = 0x100; break;
     case GAMEPAD_BUTTON_RIGHT_TRIGGER_2: m = 0x200; break;
     case GAMEPAD_BUTTON_MIDDLE_LEFT: m = 1; break;
+    case GAMEPAD_BUTTON_LEFT_THUMB: m = 2; break;
+    case GAMEPAD_BUTTON_RIGHT_THUMB: m = 4; break;
     case GAMEPAD_BUTTON_MIDDLE_RIGHT: m = 8; break;
     default: break;
     }

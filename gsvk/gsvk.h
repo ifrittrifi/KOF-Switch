@@ -32,6 +32,7 @@ struct GsvkAturan {
     GsvkLayar *layar = nullptr;
     GsvkProfil *profil = nullptr;
     void (*log)(const char *) = nullptr;
+    void (*utas)(const char *nama) = nullptr;            // dipanggil di awal thread GS (atur inti prosesor, dsb.)
     bool (*lewati)(uint64_t vsync) = nullptr;            // simulasi: true = jangan menggambar (mempercepat menuju adegan tertentu)
 };
 struct GsvkHitung { uint64_t frame, prim, gambar, pass, unggahTekstur, bacaBalik, pipa; double detikGs, detikTunggu; };

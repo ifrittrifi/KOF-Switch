@@ -36,6 +36,8 @@ def pc(m):
 def ds(m):
     if 'runtime' in m[1]:return m[0]
     n['ds']+=1;return m[1]
+# kait: fungsi C++ yang dijalankan tepat di awal fungsi game (bukan saat dilanjutkan penjadwal)
+KAIT={'sub_00380600_0x380600':('kof_cheat.h','kofKaitPerintah')}
 baru=set()
 for f in sorted(os.listdir(src)):
     s=open(f'{src}/{f}').read()
@@ -47,6 +49,9 @@ for f in sorted(os.listdir(src)):
         s=re.sub(r'(?m)^(void \w+\(uint8_t\s*\*\s*rdram, R5900Context\s*\*)\s*ctx,',r'\1 __restrict ctx,',s)
         s=s.replace('#include "ps2_stubs.h"\n','#include "ps2_stubs.h"\n#include "kof_panggil.h"\n',1)
         if 'kof' in s and 'kof_panggil.h' not in s:s='#include "kof_panggil.h"\n'+s
+    if f[:-4] in KAIT:
+        h,k=KAIT[f[:-4]];s,c=re.subn(r'(        default: break;\n    \}\n)',rf'\1    {k}(rdram, ctx, runtime);\n',s,count=1)
+        assert c==1,f;s=f'#include "{h}"\n'+s
     baru.add(f);p=f'{dst}/{f}'
     if not os.path.exists(p) or open(p).read()!=s:open(p,'w').write(s)   # waktu berkas dijaga untuk cache
 for f in set(os.listdir(dst))-baru:os.remove(f'{dst}/{f}')

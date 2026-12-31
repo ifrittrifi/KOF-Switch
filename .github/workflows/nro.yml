@@ -1,0 +1,49 @@
+# Bangun KOF-Switch.nro. Hasil: artefak KOF-Switch (.nro + .map.gz dari kompilasi yang sama).
+name: NRO
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+permissions:
+  contents: read
+concurrency:
+  group: nro
+  cancel-in-progress: true
+jobs:
+  nro:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: mine, persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {repository: ifrittrifi/PS2Recomp, ref: ccc1655f4fe015b1615eb1a5d63e15acf6d69561, path: ps2recomp, persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {repository: ifrittrifi/MesaBO2-Switch, ref: ec3db004e54066cacac044e3f051ec8e1e208472, path: mb, persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {repository: DLTcollab/sse2neon, ref: 2272251cc3ad9cba8b8c47c4065811cfb396b802, path: sse2neon, persist-credentials: false}
+      - name: Terjemahkan game
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq ninja-build > /dev/null
+          git -C ps2recomp apply "$PWD/mine/patches/ps2recomp.patch"
+          mine/tools/bangun_kode.sh ps2recomp kode
+      - name: SDK Mesa Horizon (dicek SHA-256)
+        run: sh mb/tools/fetch-sdk.sh "$RUNNER_TEMP/sdk" | tail -n1 >> "$GITHUB_ENV"
+      - name: Runtime, perender, host (cepat, lebih dulu)
+        run: |
+          cat > bangun.sh <<'X'
+          docker run --rm -e MINE=/w/mine -e PS2RECOMP=/w/ps2recomp -e KODE=/w/kode -e MB=/w/mb -e SSE2NEON=/w/sse2neon -e MESA_SDK=/sdk \
+            -e B=/w/b -e OUT=/w/hasil -e VERSI="${GITHUB_SHA:0:7}" -v "$PWD:/w" -v "$MESA_SDK:/sdk:ro" devkitpro/devkita64:latest bash /w/mine/tools/bangun_switch.sh "$1"
+          X
+          set -o pipefail; bash bangun.sh cepat 2>&1 | tee cepat.log | grep -vE '^\[[0-9]+/' || true; exit ${PIPESTATUS[0]}
+        shell: bash
+      - name: Kode game dan NRO
+        run: set -o pipefail; bash bangun.sh semua 2>&1 | tee semua.log
+        shell: bash
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: log, path: "*.log", retention-days: 7, if-no-files-found: ignore}
+      - uses: actions/upload-artifact@v4
+        with: {name: KOF-Switch, path: "hasil/*", if-no-files-found: error, retention-days: 14}

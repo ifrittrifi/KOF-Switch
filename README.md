@@ -1,0 +1,29 @@
+# KOF-Switch
+The King of Fighters 2006 (PS2, SLUS-21365, NTSC-U) untuk Nintendo Switch: rekompilasi statis, render Vulkan 2x lewat MesaBO2-Switch.
+
+**Repo ini berisi kode game dan harus tetap privat.**
+
+## Pasang
+1. Ambil `KOF-Switch.nro` dari Actions > NRO > artefak KOF-Switch. Simpan `.map.gz`-nya (untuk membaca log bila jatuh).
+2. Salin NRO ke `/switch/KOF-Switch/`, dan **isi disc** (SLUS_213.65, SYSTEM.CNF, *.AFS, *.SFD, folder MODULES) ke `/switch/KOF-Switch/disc/`.
+3. Jalankan dari hbmenu dalam mode aplikasi (tahan R saat membuka sebuah game), bukan dari album.
+
+Keluar: tahan + dan - selama 1 detik. Log: `/switch/KOF-Switch/KOF-Switch.log`.
+
+## Tombol
+B/A/Y/X = silang/bulat/kotak/segitiga menurut letak. **R3 = jurus bintang 3, L3 = jurus bintang 2.**
+
+## config.ini (dibuat otomatis di /switch/KOF-Switch/)
+| Kunci | Bawaan | Arti |
+|---|---|---|
+| unlock_all | true | semua karakter, warna, arena, musik, profil |
+| regen_health | 5 | persen dari darah penuh yang pulih tiap detik; `false` = mati |
+| regen_stamina | 10 | persen dari meteran tenaga penuh (3 bintang) tiap detik |
+| regen_guard | 20 | persen dari meteran pertahanan tiap detik |
+| r3_bintang3, l3_bintang2 | true | tombol pintas jurus |
+
+## Susunan
+`gsvk/` perender GS umum (bisa dipakai game PS2 lain) · `profil/kof/` jalan pintas khusus game ini · `runtime/` panggilan langsung, VU1, cheat ·
+`host/` Switch dan simulasi · `tools/` penerjemah dan build.
+
+Lisensi GPLv3 (turunan PS2Recomp). Memakai MesaBO2-Switch dan sse2neon.

@@ -1,7 +1,12 @@
-// Host Nintendo Switch (libnx). GS masih digambar CPU, jadi gambar akhir cukup disalin ke framebuffer
-// libnx dan diperbesar oleh pengolah layar; tidak perlu Vulkan sampai GS pindah ke GPU.
+// Host Nintendo Switch: libnx (tombol, suara, thread) + MesaBO2-Switch (NVK/Vulkan) untuk layar.
 // Keluar: tahan + dan - selama 1 detik. Log: sdmc:/switch/KOF-Switch/KOF-Switch.log
 #include "raylib.h"
+#include "gsvk.h"
+#include "profil_kof.h"
+#include "ps2_runtime.h"
+#include <mesabo2/mesabo2.h>
+#include <condition_variable>
+#include <mutex>
 #include <switch.h>
 #include <algorithm>
 #include <atomic>
@@ -18,14 +23,60 @@
 #endif
 
 namespace {
-constexpr u32 kFbW = 856, kFbH = 512;    // 640 piksel PS2 (4:3) di tengah bidang 16:9 selebar 853
-Framebuffer g_fb;
-u32 *g_out = nullptr; u32 g_stride = 0;
 PadState g_pad;
 bool g_ready = false, g_exit = false;
 u64 g_hold = 0;
-struct { int w = 0, h = 0; std::vector<u32> px; } g_tex;
-std::atomic<int> g_threads{0};
+
+// ---- pengukur waktu CPU per thread, dicetak tiap 10 detik ----
+struct Utas { const char *nama; Handle h; u64 lalu; } g_utas[8]; std::atomic<int> g_nUtas{0};
+void utasMulai(const char *nama)
+{
+    // Inti yang disukai: 1 = kode game, 2 = VIF/VU1, 0 = GS + tampilan. Kernel boleh memindahkan bila inti lain kosong.
+    const int inti = !std::strcmp(nama, "game") ? 1 : !std::strcmp(nama, "grafis") ? 2 : 0;
+    const Handle h = threadGetCurHandle();
+    const Result r = svcSetThreadCoreMask(h, inti, 7);
+    const int n = g_nUtas.fetch_add(1);
+    if (n < 8) g_utas[n] = {nama, h, 0};
+    std::printf("[utas] %s inti %d (%x)\n", nama, inti, r);
+}
+void laporUtas()
+{
+    static u64 lalu = 0; const u64 kini = armGetSystemTick();
+    if (kini - lalu < 10 * armGetSystemTickFreq()) return;
+    if (lalu) {
+        std::printf("[utas]");
+        for (int i = 0; i < std::min(8, g_nUtas.load()); ++i) {
+            u64 t = 0; svcGetInfo(&t, InfoType_ThreadTickCount, g_utas[i].h, ~0ull);
+            std::printf(" %s %.0f%%", g_utas[i].nama, 100.0 * double(t - g_utas[i].lalu) / double(kini - lalu)); g_utas[i].lalu = t;
+        }
+        std::printf(" | layar %u fps\n", mesabo2_fps()); std::fflush(stdout);
+    }
+    lalu = kini;
+}
+
+// ---- layar: gambar akhir gsvk disalin ke swapchain MesaBO2 (FIFO) ----
+MesaBo2Context g_vk; bool g_vkOk = false;
+struct Layar : GsvkLayar {
+    MesaBo2Frame f{};
+    bool mulai(VkCommandBuffer &c, VkImage &g, VkExtent2D &l, uint64_t) override
+    {
+        if (mesabo2_begin_frame(&g_vk, &f)) return false;
+        c = f.cmd; g = f.image; l = g_vk.extent; return true;
+    }
+    void selesai() override { mesabo2_end_frame(&g_vk, &f); }
+} g_layar;
+std::unique_ptr<GSRasterBackend> buat()
+{
+    MesaBo2Config k{}; k.app_name = "KOF-Switch"; k.vsync = 1; k.min_images = 3;
+    // Resolusi internal selalu 2x (1280x896); ini hanya ukuran gambar yang dikirim ke layar.
+    const bool dok = appletGetOperationMode() == AppletOperationMode_Console;
+    k.width = dok ? 1920 : 1280; k.height = dok ? 1080 : 720;
+    if (const int r = mesabo2_init(&k, &g_vk)) { std::printf("[layar] MesaBO2 gagal (%d)\n", r); std::fflush(stdout); return nullptr; }
+    g_vkOk = true; std::printf("[layar] %s %ux%u\n", g_vk.gpu_name, g_vk.extent.width, g_vk.extent.height); std::fflush(stdout);
+    GsvkAlat a{g_vk.instance, g_vk.physical_device, g_vk.device, g_vk.queue, g_vk.queue_family, g_vk.gipa, g_vk.gdpa};
+    GsvkAturan r; r.skala = 2; r.layar = &g_layar; r.profil = kofProfil(); r.utas = utasMulai; r.folder = "/switch/KOF-Switch";
+    return gsvk_buat(a, r);
+}
 
 AudioCallback g_cb = nullptr;
 Thread g_audioThr; std::atomic<bool> g_audioRun{false}; bool g_audioOk = false;
@@ -48,17 +99,36 @@ void audioMain(void *)
 }
 }
 
-// std::thread di libnx hanya mendapat tumpukan 128 KB dan inti bawaan. Beri tumpukan 8 MB dan sebar:
-// inti 0 tampilan + suara, inti 1 thread game (dibuat pertama), inti 2 thread GS.
+// std::thread di libnx hanya mendapat tumpukan 128 KB: beri 8 MB (fungsi game bersarang dalam).
 extern "C" Result __real_threadCreate(Thread *, ThreadFunc, void *, void *, size_t, int, int);
 extern "C" Result __wrap_threadCreate(Thread *t, ThreadFunc f, void *a, void *mem, size_t st, int prio, int core)
 {
-    if (core == -2) {
-        st = std::max<size_t>(st, 8u << 20);
-        const int n = g_threads.fetch_add(1);
-        core = 1 + (n & 1);
-    }
+    if (core == -2) { st = std::max<size_t>(st, 8u << 20); core = 0; }     // inti sebenarnya diatur utasMulai()
     return __real_threadCreate(t, f, a, mem, st, prio, core);
+}
+
+u32 __nx_applet_type = AppletType_Application;   // memori aplikasi penuh
+
+extern std::unique_ptr<GSRasterBackend> (*g_buatPerender)();
+extern void (*g_utasMulai)(const char *);
+
+int main(int, char **)
+{
+    const char *elf = "/switch/KOF-Switch/disc/SLUS_213.65";
+    g_buatPerender = buat; g_utasMulai = utasMulai;
+    int hasil = 1;
+    try {
+        if (FILE *f = std::fopen(elf, "rb")) std::fclose(f);
+        else std::printf("[mulai] berkas game tidak ada: %s (salin isi disc ke folder itu)\n", elf);
+        std::fflush(stdout);
+        static PS2Runtime rt;
+        if (!rt.initialize("KOF-Switch")) std::printf("[mulai] runtime gagal\n");
+        else if (!rt.loadELF(elf)) std::printf("[mulai] ELF gagal dimuat\n");
+        else { rt.run(); hasil = 0; }
+    } catch (const std::exception &e) { std::printf("[mulai] exception: %s\n", e.what()); }
+    catch (...) { std::printf("[mulai] exception tak dikenal\n"); }
+    std::fflush(stdout); fsdevCommitDevice("sdmc");
+    std::_Exit(hasil);
 }
 
 extern "C" void userAppInit()
@@ -68,7 +138,6 @@ extern "C" void userAppInit()
     static char buf[1 << 16];
     std::setvbuf(stdout, buf, _IOFBF, sizeof buf);       // jangan menulis ke SD tiap baris
     dup2(fileno(stdout), fileno(stderr));
-    setenv("PS2X_GS_THREADS", "1", 0);
     std::printf("KOF-Switch %s\n", KOF_VERSI); std::fflush(stdout);
 }
 
@@ -92,15 +161,13 @@ void SetTargetFPS(int) {}
 void InitWindow(int, int, const char *)
 {
     padConfigureInput(2, HidNpadStyleSet_NpadStandard); padInitializeDefault(&g_pad);
-    framebufferCreate(&g_fb, nwindowGetDefault(), kFbW, kFbH, PIXEL_FORMAT_RGBA_8888, 3);
-    framebufferMakeLinear(&g_fb);
     g_ready = true;
 }
-void CloseWindow() { if (g_ready) framebufferClose(&g_fb); g_ready = false; }
+void CloseWindow() { g_ready = false; }
 bool IsWindowReady() { return g_ready; }
 bool WindowShouldClose() { return g_exit || !appletMainLoop(); }
-int GetScreenWidth() { return kFbW; }
-int GetScreenHeight() { return kFbH; }
+int GetScreenWidth() { return 1280; }
+int GetScreenHeight() { return 720; }
 void BeginDrawing()
 {
     padUpdate(&g_pad);
@@ -108,27 +175,15 @@ void BeginDrawing()
     if ((k & both) != both) g_hold = 0;
     else if (!g_hold) g_hold = armGetSystemTick();
     else if (armTicksToNs(armGetSystemTick() - g_hold) > 1000000000ull) g_exit = true;
-    u32 st; g_out = static_cast<u32 *>(framebufferBegin(&g_fb, &st)); g_stride = st / 4;
+    laporUtas();
 }
-void ClearBackground(Color) { if (g_out) std::memset(g_out, 0, size_t(g_stride) * 4 * kFbH); }
-void DrawTexturePro(Texture2D, Rectangle s, Rectangle, Vector2, float, Color)
+void ClearBackground(Color) {}
+void DrawTexturePro(Texture2D, Rectangle, Rectangle, Vector2, float, Color) {}
+void EndDrawing()                                       // layar digambar thread GS; di sini hanya baca tombol 60x sedetik
 {
-    if (!g_out) return;
-    const u32 w = std::min<u32>(u32(s.width), g_tex.w), h = std::min<u32>({u32(s.height), u32(g_tex.h), kFbH});
-    // Lebar: regangkan w -> 640; tinggi: bidang dipotong setinggi h, layar yang memperbesar.
-    for (u32 y = 0; y < h; ++y) {
-        const u32 *in = g_tex.px.data() + size_t(y) * g_tex.w; u32 *o = g_out + size_t(y) * g_stride + 106;
-        if (w == 640) std::memcpy(o, in, 640 * 4);
-        else for (u32 x = 0; x < 640; ++x) o[x] = in[x * w / 640];
-    }
-    nwindowSetCrop(nwindowGetDefault(), 0, 0, 853, std::max(1u, h));
-}
-void EndDrawing()
-{
-    if (g_out) framebufferEnd(&g_fb);
-    g_out = nullptr;
-    static u32 n = 0;
-    if (++n % 300 == 0) std::fflush(stdout);
+    static u64 lalu = 0; const u64 kini = armGetSystemTick(), satu = armGetSystemTickFreq() / 60;
+    if (kini - lalu < satu) svcSleepThread(armTicksToNs(satu - (kini - lalu)));
+    lalu = armGetSystemTick();
 }
 Image GenImageColor(int w, int h, Color c)
 {
@@ -136,12 +191,8 @@ Image GenImageColor(int w, int h, Color c)
     u32 v; std::memcpy(&v, &c, 4); std::fill_n(p, size_t(w) * h, v); return {p, w, h, 1, 7};
 }
 void UnloadImage(Image i) { std::free(i.data); }
-Texture2D LoadTextureFromImage(Image i)
-{
-    g_tex.w = i.width; g_tex.h = i.height; g_tex.px.resize(size_t(i.width) * i.height);
-    Texture2D t{1, i.width, i.height, 1, 7}; UpdateTexture(t, i.data); return t;
-}
-void UpdateTexture(Texture2D, const void *p) { std::memcpy(g_tex.px.data(), p, g_tex.px.size() * 4); }
+Texture2D LoadTextureFromImage(Image i) { return {1, i.width, i.height, 1, 7}; }
+void UpdateTexture(Texture2D, const void *) {}
 void UnloadTexture(Texture2D) {}
 
 bool IsKeyDown(int) { return false; }

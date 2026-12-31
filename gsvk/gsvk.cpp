@@ -48,7 +48,7 @@ struct Kepala { uint32_t jenis, n; };
 
 class Perender final : public GSRasterBackend {
 public:
-    Perender(const GsvkAlat &a, const GsvkAturan &r) : m_r(r), S(r.skala) { alatSiap(a, r.log); tabelSiap(); m_cpu.SetRasterThreads(1); siapAwal(); m_ring.resize(RING); m_utas = std::thread([this] { lari(); }); }
+    Perender(const GsvkAlat &a, const GsvkAturan &r) : m_r(r), S(r.skala) { alatSiap(a, r.log); tabelSiap(); m_cpu.SetRasterThreads(1); siapAwal(); m_ring.resize(RING); m_utas = std::thread([this] { if (m_r.utas) m_r.utas("gs"); lari(); }); }
     ~Perender() override { tuntas(); m_henti = true; bangun(); m_utas.join(); vkDeviceWaitIdle_(A.alat); simpanPipa(); laporan(); }
     static void laporan() { const double n = std::max<double>(H.frame, 1); catat("[gsvk] %llu frame; rata per frame: prim %.0f gambar %.0f pass %.1f tekstur baru %.1f baca balik %.2f; pipeline %llu; thread GS %.2f ms (tunggu GPU %.2f ms)", (unsigned long long)H.frame, H.prim / n, H.gambar / n, H.pass / n, H.unggahTekstur / n, H.bacaBalik / n, (unsigned long long)H.pipa, H.detikGs * 1000 / n, H.detikTunggu * 1000 / n); }
 
