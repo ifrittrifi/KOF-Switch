@@ -31,17 +31,25 @@ jobs:
           mine/tools/bangun_kode.sh ps2recomp kode
       - name: SDK Mesa Horizon (dicek SHA-256)
         run: sh mb/tools/fetch-sdk.sh "$RUNNER_TEMP/sdk" | tail -n1 >> "$GITHUB_ENV"
+      - name: Pulihkan cache objek
+        uses: actions/cache/restore@v4
+        with: {path: ccache, key: "kof-obj-${{ github.run_id }}", restore-keys: kof-obj-}
       - name: Runtime, perender, host (cepat, lebih dulu)
         run: |
           cat > bangun.sh <<'X'
           docker run --rm -e MINE=/w/mine -e PS2RECOMP=/w/ps2recomp -e KODE=/w/kode -e MB=/w/mb -e SSE2NEON=/w/sse2neon -e MESA_SDK=/sdk \
-            -e B=/w/b -e OUT=/w/hasil -e VERSI="${GITHUB_SHA:0:7}" -v "$PWD:/w" -v "$MESA_SDK:/sdk:ro" devkitpro/devkita64:latest bash /w/mine/tools/bangun_switch.sh "$1"
+            -e CCACHE_DIR=/w/ccache -e B=/w/b -e OUT=/w/hasil -e VERSI="${GITHUB_SHA:0:7}" -v "$PWD:/w" -v "$MESA_SDK:/sdk:ro" devkitpro/devkita64:latest bash /w/mine/tools/bangun_switch.sh "$1"
           X
-          set -o pipefail; bash bangun.sh cepat 2>&1 | tee cepat.log | grep -vE '^\[[0-9]+/' || true; exit ${PIPESTATUS[0]}
+          set -o pipefail
+          bash bangun.sh cepat 2>&1 | tee cepat.log
         shell: bash
       - name: Kode game dan NRO
         run: set -o pipefail; bash bangun.sh semua 2>&1 | tee semua.log
         shell: bash
+      - name: Simpan cache objek
+        if: always()
+        uses: actions/cache/save@v4
+        with: {path: ccache, key: "kof-obj-${{ github.run_id }}"}
       - if: always()
         uses: actions/upload-artifact@v4
         with: {name: log, path: "*.log", retention-days: 7, if-no-files-found: ignore}

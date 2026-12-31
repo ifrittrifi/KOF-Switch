@@ -52,6 +52,12 @@ for f in sorted(os.listdir(src)):
     if f[:-4] in KAIT:
         h,k=KAIT[f[:-4]];s,c=re.subn(r'(        default: break;\n    \}\n)',rf'\1    {k}(rdram, ctx, runtime);\n',s,count=1)
         assert c==1,f;s=f'#include "{h}"\n'+s
+    if f=='register_functions.cpp':
+        # 98 ribu penugasan dalam satu fungsi membuat GCC aarch64 bekerja 37 menit: jadikan data + satu putaran
+        isi=re.findall(r'Table\[(\d+)\] = (\w+);',s);i=s.index('namespace {')
+        s=(s[:i]+'namespace {\nstruct Isi { uint32_t slot; PS2Runtime::RecompiledFunction fn; };\nconst Isi kIsi[] = {\n'
+           +''.join('{%s,%s},\n'%x for x in isi)+'};\nstruct Pasang { Pasang() { for (const Isi &x : kIsi) g_ps2RecompiledFunctionTable[x.slot] = x.fn; } };\n'
+           'const Pasang kPasang;\n}\n')
     baru.add(f);p=f'{dst}/{f}'
     if not os.path.exists(p) or open(p).read()!=s:open(p,'w').write(s)   # waktu berkas dijaga untuk cache
 for f in set(os.listdir(dst))-baru:os.remove(f'{dst}/{f}')
