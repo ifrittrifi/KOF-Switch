@@ -10,6 +10,8 @@ The King of Fighters 2006 (PS2, SLUS-21365, NTSC-U) untuk Nintendo Switch: rekom
 
 Keluar: tahan + dan - selama 1 detik. Log: `/switch/KOF-Switch/KOF-Switch.log`.
 
+Melaporkan masalah: kirim `KOF-Switch.log` dan `KOF-Switch.profil` setelah satu pertarungan, keluar lewat + dan -. Dibaca dengan `tools/baca_profil_switch.py` dan `.map.gz` dari build yang sama.
+
 ## Tombol
 Analog kiri atau tombol arah = gerak. B/A/Y/X = silang/bulat/kotak/segitiga menurut letak. **R3 = jurus bintang 3, L3 = jurus bintang 2.**
 
@@ -22,6 +24,9 @@ Analog kiri atau tombol arah = gerak. B/A/Y/X = silang/bulat/kotak/segitiga menu
 | regen_guard | 20 | persen dari meteran pertahanan tiap detik |
 | r3_bintang3, l3_bintang2 | true | tombol pintas jurus |
 | l3_chae_selalu_serang | true | bintang 2 Chae Lim lewat L3 selalu menyerang; `false` = jurus balasan seperti aslinya |
+| fps | true | penghitung FPS di kiri atas |
+| widescreen | true | 16:9 saat bertarung: sudut pandang 3D dilebarkan (model tidak ditarik), HUD tetap proporsional; menu tetap 4:3 |
+| rekam | true | perekam kinerja `KOF-Switch.profil` (maks. 24 MB, ditulis ulang tiap main) |
 
 ## Susunan
 `gsvk/` perender GS umum (bisa dipakai game PS2 lain) · `profil/kof/` jalan pintas khusus game ini · `runtime/` panggilan langsung, VU1, cheat ·

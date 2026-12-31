@@ -12,6 +12,7 @@
 extern std::atomic<uint64_t> g_kofVsync;
 extern std::unique_ptr<GSRasterBackend> (*g_buatPerender)();
 bool kofLewatiPada(uint64_t vsync);
+extern void (*g_utasMulai)(const char *);
 namespace {
 #define F(X) X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkQueueSubmit) X(vkQueueWaitIdle) X(vkCmdPipelineBarrier) X(vkCmdCopyImageToBuffer)
 #define X(n) PFN_##n n##_;
@@ -69,7 +70,7 @@ std::unique_ptr<GSRasterBackend> buat()
     if (const char *e = std::getenv("KOF_LAYAR")) std::sscanf(e, "%ux%u", &luas.width, &luas.height);
     if (const char *e = std::getenv("KOF_POTRET")) { const std::string s = e; const size_t c = s.rfind(':'); dir = s.substr(0, c); tiap = c == std::string::npos ? 5 : std::atof(s.c_str() + c + 1); }
     if (!siap()) return nullptr;
-    static LayarSim l; GsvkAturan r; r.layar = &l; r.profil = kofProfil(); r.lewati = kofLewatiPada; r.folder = std::getenv("KOF_CACHE"); if (const char *e = std::getenv("KOF_SKALA")) r.skala = std::atoi(e);
+    static LayarSim l; GsvkAturan r; r.layar = &l; r.profil = kofProfil(); r.lewati = kofLewatiPada; r.utas = [](const char *n) { if (g_utasMulai) g_utasMulai(n); }; r.folder = std::getenv("KOF_CACHE"); if (const char *e = std::getenv("KOF_SKALA")) r.skala = std::atoi(e);
     return gsvk_buat(a, r);
 }
 }

@@ -65,6 +65,7 @@ endif()
 target_compile_options(gsvk PRIVATE -O2)
 
 if(NOT SWITCH)
+  target_compile_definitions(gsvk PRIVATE GSVK_UJI_LAMBAT)
   find_package(Threads)
 endif()
 if(SWITCH)

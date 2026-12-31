@@ -19,7 +19,8 @@ bool kofLewatiPada(uint64_t v)
     return v < batas || (hanya && v % hanya < hanya - lebar);
 }
 bool kofLewati() { return kofLewatiPada(g_kofVsync.load(std::memory_order_relaxed)); }
-bool kofTurbo() { static const bool t = std::getenv("KOF_TURBO") != nullptr; return t || kofLewati(); }
+bool kofTurbo() { static const bool t = std::getenv("KOF_TURBO") != nullptr; static const bool nyata = std::getenv("KOF_NYATA") != nullptr;   // uji waktu nyata tanpa menggambar
+    return !nyata && (t || kofLewati()); }
 #endif
 
 #ifndef SWITCH

@@ -80,7 +80,7 @@ public:
     void Flush() override {}
     void TextureFlush() override {}
     void Sync(GSSyncReason) override {}
-    void Tampil(const GSPresentationRequest &q) override { uji(q); uint8_t *p = pesan(J_TAMPIL, sizeof q + 1); std::memcpy(p, &q, sizeof q); p[sizeof q] = m_lewatKini; terbit(); if (m_r.lewati) m_lewatKini = m_r.lewati(q.vsyncTick);
+    void Tampil(const GSPresentationRequest &q) override { uji(q); uint8_t *p = pesan(J_TAMPIL, sizeof q + 1); std::memcpy(p, &q, sizeof q); p[sizeof q] = m_lewatKini; sebar(); if (m_r.lewati) m_lewatKini = m_r.lewati(q.vsyncTick);
         // Thread game paling jauh satu frame di depan gambar: latensi tombol tetap kecil dan antrean tidak menumpuk.
         ++m_dikirim; if (m_dikirim - m_tampil.load(std::memory_order_acquire) <= 1) return;
         std::unique_lock<std::mutex> l(m_kunci); m_cv.notify_one(); while (m_dikirim - m_tampil.load(std::memory_order_acquire) > 1) m_cvHabis.wait_for(l, std::chrono::milliseconds(1)); }
@@ -100,16 +100,24 @@ private:
     // Gudang isi unggahan. Game PS2 mengirim ulang tekstur yang sama tiap frame; di sini cukup sidiknya yang dihitung ulang.
     struct Isi { uint64_t sidik; uint32_t n; std::atomic<int> pakai{0}; uint64_t kapan; std::unique_ptr<uint8_t[]> d; };
     std::unordered_map<uint64_t, std::unique_ptr<Isi>> m_gudang; size_t m_gudangByte = 0; uint64_t m_gudangJam = 0;
+    static size_t batasGudang()
+    {
+#ifdef GSVK_UJI_LAMBAT
+        static const size_t b = std::getenv("GSVK_GUDANG") ? size_t(std::atoi(std::getenv("GSVK_GUDANG"))) << 20 : size_t(64) << 20; return b;
+#else
+        return size_t(64) << 20;
+#endif
+    }
     Isi *simpanIsi(const uint8_t *d, uint32_t n)
     {
         const uint64_t h = sidikCepat(d, n); auto &s = m_gudang[h]; ++m_gudangJam;
         if (!s) {
             s = std::make_unique<Isi>(); s->sidik = h; s->n = n; s->d.reset(new uint8_t[n]); std::memcpy(s->d.get(), d, n); s->kapan = m_gudangJam; m_gudangByte += n;
             Isi *baru = s.get(); baru->pakai.fetch_add(1, std::memory_order_relaxed);
-            if (m_gudangByte > (64u << 20)) {                                          // buang yang paling lama tidak dipakai dan tidak dirujuk VRAM
+            if (m_gudangByte > batasGudang()) {                                          // buang yang paling lama tidak dipakai dan tidak dirujuk VRAM
                 std::vector<Isi *> u; for (auto &[k, v] : m_gudang) if (v->pakai.load(std::memory_order_acquire) == 0) u.push_back(v.get());
                 std::sort(u.begin(), u.end(), [](Isi *a, Isi *b) { return a->kapan < b->kapan; });
-                for (Isi *i : u) { if (m_gudangByte < (40u << 20)) break; m_gudangByte -= i->n; m_gudang.erase(i->sidik); }
+                for (Isi *i : u) { if (m_gudangByte < batasGudang() * 5 / 8) break; m_gudangByte -= i->n; m_gudang.erase(i->sidik); }
             }
             return baru;
         }
@@ -137,10 +145,10 @@ private:
     void bangun() { std::lock_guard<std::mutex> l(m_kunci); m_cv.notify_one(); }
     uint8_t *pesan(uint32_t jenis, size_t n)
     {
-        const uint32_t besar = uint32_t((n + sizeof(Kepala) + 7) & ~size_t(7)); uint64_t t = m_tulis.load(std::memory_order_relaxed);
+        const uint32_t besar = uint32_t((n + sizeof(Kepala) + 7) & ~size_t(7)); uint64_t t = m_siap;
         const uint32_t sisa = RING - uint32_t(t % RING);
         if (sisa < besar + sizeof(Kepala)) {                                          // tidak muat sampai ujung: mulai lagi dari depan
-            ruang(t + sisa); *reinterpret_cast<Kepala *>(&m_ring[t % RING]) = {J_LOMPAT, sisa}; t += sisa; m_tulis.store(t, std::memory_order_release);
+            ruang(t + sisa); *reinterpret_cast<Kepala *>(&m_ring[t % RING]) = {J_LOMPAT, sisa}; t += sisa;
         }
         ruang(t + besar);
         auto *k = reinterpret_cast<Kepala *>(&m_ring[t % RING]); *k = {jenis, besar}; m_siap = t + besar;
@@ -149,13 +157,19 @@ private:
     void ruang(uint64_t sampai)
     {
         if (sampai - m_baca.load(std::memory_order_acquire) <= RING) return;
+        sebar();
         std::unique_lock<std::mutex> l(m_kunci); m_cv.notify_one();
         while (sampai - m_baca.load(std::memory_order_acquire) > RING) m_cvHabis.wait_for(l, std::chrono::milliseconds(1));
     }
-    void terbit() { m_tulis.store(m_siap, std::memory_order_seq_cst); if (m_tidur.load(std::memory_order_seq_cst)) bangun(); }
+    // Perintah diserahkan ke thread GS per 64 KB, bukan per primitif: tiap penyerahan memindahkan baris cache antarinti dan
+    // bisa membangunkan thread lewat kernel. Akhir frame dan sinkronisasi selalu menyerahkan semuanya.
+    uint64_t m_terbit = 0;
+    bool m_lebar = false, m_rapat = false; static constexpr double m_zDepan = 65534;          // Z16 maksimum: bidang gambar 2D
+    void sebar() { if (m_siap == m_terbit) return; m_terbit = m_siap; m_tulis.store(m_siap, std::memory_order_seq_cst); if (m_tidur.load(std::memory_order_seq_cst)) bangun(); }
+    void terbit() { if (m_siap - m_terbit >= (64u << 10)) sebar(); }
     void tuntas()
     {
-        const uint64_t t = m_tulis.load(std::memory_order_relaxed);
+        sebar(); const uint64_t t = m_siap;
         if (m_baca.load(std::memory_order_acquire) >= t) return;
         std::unique_lock<std::mutex> l(m_kunci); m_cv.notify_one();
         while (m_baca.load(std::memory_order_acquire) < t) m_cvHabis.wait_for(l, std::chrono::milliseconds(1));
@@ -166,14 +180,15 @@ private:
         for (;;) {
             uint64_t t = m_tulis.load(std::memory_order_acquire);
             if (t == b) {
-                for (int i = 0; i < 200 && t == b; ++i) { std::this_thread::yield(); t = m_tulis.load(std::memory_order_acquire); }
-                if (t == b) {
-                    std::unique_lock<std::mutex> l(m_kunci); m_cvHabis.notify_all(); m_tidur.store(true, std::memory_order_seq_cst);
-                    while (m_tulis.load(std::memory_order_seq_cst) == b && !m_henti) m_cv.wait_for(l, std::chrono::milliseconds(20));
-                    m_tidur.store(false, std::memory_order_seq_cst); if (m_henti) return; continue;
-                }
+                std::unique_lock<std::mutex> l(m_kunci); m_cvHabis.notify_all(); m_tidur.store(true, std::memory_order_seq_cst);
+                while (m_tulis.load(std::memory_order_seq_cst) == b && !m_henti) m_cv.wait_for(l, std::chrono::milliseconds(20));
+                m_tidur.store(false, std::memory_order_seq_cst); if (m_henti) return; continue;
             }
             const auto w0 = std::chrono::steady_clock::now();
+#ifdef GSVK_UJI_LAMBAT
+            static const int lambat = std::getenv("GSVK_LAMBAT") ? std::atoi(std::getenv("GSVK_LAMBAT")) : 0;       // us per putaran
+            if (lambat) std::this_thread::sleep_for(std::chrono::microseconds(lambat));
+#endif
             while (b < t) {
                 const Kepala k = *reinterpret_cast<const Kepala *>(&m_ring[b % RING]);
                 kerjakan(k.jenis, &m_ring[b % RING] + sizeof(Kepala)); b += k.n; m_baca.store(b, std::memory_order_release);
@@ -581,6 +596,11 @@ private:
         if (m_siapkan) siapkan();
         if (m_lewat) return;
         ++H.prim;
+        GSVertex w[3];
+        if (m_rapat && m_st.context.frame.fbw == 10 && n <= 3 && v[0].z >= m_zDepan && v[n - 1].z >= m_zDepan) {
+            float a = v[0].x, b = a; for (int i = 1; i < n; ++i) { a = std::min(a, v[i].x); b = std::max(b, v[i].x); }
+            if (b - a < 636) { for (int i = 0; i < n; ++i) { w[i] = v[i]; w[i].x = m_ox + 320 + (v[i].x - m_ox - 320) * 0.75f; } v = w; }
+        }
         if (t == GS_PRIM_SPRITE) return sprite(v[0], v[1]);
         if (n < 3) return garis(v, n);
         float x0 = std::min({v[0].x, v[1].x, v[2].x}) - m_ox, x1 = std::max({v[0].x, v[1].x, v[2].x}) - m_ox, y0 = std::min({v[0].y, v[1].y, v[2].y}) - m_oy, y1 = std::max({v[0].y, v[1].y, v[2].y}) - m_oy;
@@ -801,7 +821,7 @@ private:
     }
     void tampil(const GSPresentationRequest &q, bool lewat)
     {
-        ++H.frame;
+        ++H.frame; m_lebar = m_r.profil && m_r.profil->lebar(q.vsyncTick); m_rapat = m_lebar && m_r.profil->rapatkan2d();
         if (lewat) { tembak(); return; }
         static const int lapor = std::getenv("GSVK_LAPOR") ? std::atoi(std::getenv("GSVK_LAPOR")) : 0; static int ke = 0; if (lapor && ++ke % lapor == 0) { H.frame = lapor; laporan(); H = GsvkHitung{}; H.frame = 1; }
         const bool a = q.pmode & 1, b = q.pmode & 2; uint64_t df = a ? q.dispfb1 : q.dispfb2, ds = a ? q.display1 : q.display2; uint32_t fbw = df >> 9 & 63; Target *t = nullptr; int w = 640, h = 448, ox = 0, oy = 0;
@@ -817,7 +837,7 @@ private:
             if (t) {
                 VkImageMemoryBarrier mb{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER}; mb.srcAccessMask = mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; mb.oldLayout = mb.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; mb.srcQueueFamilyIndex = mb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; mb.image = im; mb.subresourceRange = rg;
                 vkCmdPipelineBarrier_(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &mb);
-                tataLetak(c, t->g, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); const int dw = std::min(int(e.width), int(e.height) * 4 / 3), dh = std::min(int(e.height), int(e.width) * 3 / 4), dx = (int(e.width) - dw) / 2, dy = (int(e.height) - dh) / 2;
+                tataLetak(c, t->g, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); const int ra = m_lebar ? 16 : 4, rb = m_lebar ? 9 : 3, dw = std::min(int(e.width), int(e.height) * ra / rb), dh = std::min(int(e.height), int(e.width) * rb / ra), dx = (int(e.width) - dw) / 2, dy = (int(e.height) - dh) / 2;
                 VkImageBlit bl{}; bl.srcSubresource = bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; bl.srcOffsets[0] = {ox * S, oy * S, 0}; bl.srcOffsets[1] = {std::min(ox + w, t->w) * S, std::min(oy + h, t->h) * S, 1}; bl.dstOffsets[0] = {dx, dy, 0}; bl.dstOffsets[1] = {dx + dw, dy + dh, 1};
                 vkCmdBlitImage_(c, t->g.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR); tataLetak(c, t->g, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             }

@@ -11,7 +11,7 @@
 void sub_0037F900_0x37f900(uint8_t *, R5900Context *, PS2Runtime *);
 
 namespace {
-struct Atur {
+struct Atur : KofOpsi {
     bool buka = true, r3 = true, l3 = true, chae = true;
     float darah = 5, stamina = 10, tahan = 20;   // persen dari maksimum per detik; 0 = mati
 };
@@ -33,7 +33,15 @@ const char kBawaan[] =
     "r3_bintang3 = true\n"
     "l3_bintang2 = true\n"
     "; bintang 2 Chae Lim aslinya jurus balasan (baru menyerang bila dipukul). true = lewat L3 selalu menyerang\n"
-    "l3_chae_selalu_serang = true\n";
+    "l3_chae_selalu_serang = true\n"
+    "\n"
+    "[tampilan]\n"
+    "; penghitung FPS di kiri atas\n"
+    "fps = true\n"
+    "; layar lebar 16:9 saat bertarung (model tidak ditarik)\n"
+    "widescreen = true\n"
+    "; perekam kinerja otomatis: KOF-Switch.profil\n"
+    "rekam = true\n";
 
 Atur baca()
 {
@@ -61,6 +69,9 @@ Atur baca()
         else if (n == "regen_guard") regen(a.tahan);
         else if (n == "r3_bintang3") a.r3 = nyala;
         else if (n == "l3_bintang2") a.l3 = nyala;
+        else if (n == "fps") a.fps = nyala;
+        else if (n == "widescreen") a.lebar = nyala;
+        else if (n == "rekam") a.rekam = nyala;
         else if (n == "l3_chae_selalu_serang") a.chae = nyala;
     }
     if (f) std::fclose(f);
@@ -70,6 +81,9 @@ Atur baca()
 }
 const Atur &atur() { static const Atur a = baca(); return a; }
 
+}
+const KofOpsi &kofOpsi() { return atur(); }
+namespace {
 constexpr uint32_t kPemain = 0x817DC0, kLangkah = 0x1C0;    // darah +BC/+C0, tahan +C4/+C5, persen +C6, stok +C8/+C9
 constexpr uint32_t kKomputer = 0x8190D0;                     // [i] != 0: pemain i digerakkan komputer
 struct Minta { int sisa = 0; uint32_t bintang = 0; bool lama[2]{}, dibuka = false; int balas = 0, tunggu = 0; } g_minta[2];   // tombol pintas jurus per pemain

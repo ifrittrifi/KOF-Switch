@@ -25,6 +25,10 @@ struct GsvkProfil {
     virtual const char *nama() const { return "umum"; }
     // Ubah keadaan gambar sebelum dipakai; false = lewati primitif dengan keadaan ini.
     virtual bool keadaan(GSDrawState &) { return true; }
+    // Widescreen: true = gambar vsync ini mengisi layar 16:9 (game sudah melebarkan sudut pandang 3D-nya sendiri).
+    virtual bool lebar(uint64_t) { return false; }
+    // Selama lebar: gambar 2D bertekstur di bidang terdepan (HUD) dirapatkan ke tengah supaya tidak ikut melebar.
+    virtual bool rapatkan2d() { return true; }
 };
 struct GsvkAturan {
     int skala = 2;                         // kelipatan resolusi; tidak pernah diturunkan sendiri

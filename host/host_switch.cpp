@@ -4,6 +4,8 @@
 #include "analog.h"
 #include "gsvk.h"
 #include "profil_kof.h"
+#include "kof_cheat.h"
+#include "ps2_audio_stream.h"
 #include "ps2_runtime.h"
 #include <mesabo2/mesabo2.h>
 #include <condition_variable>
@@ -51,7 +53,12 @@ void laporUtas()
             u64 t = 0; svcGetInfo(&t, InfoType_ThreadTickCount, g_utas[i].h, ~0ull);
             std::printf(" %s %.0f%%", g_utas[i].nama, 100.0 * double(t - g_utas[i].lalu) / double(kini - lalu)); g_utas[i].lalu = t;
         }
-        std::printf(" | layar %u fps\n", mesabo2_fps()); std::fflush(stdout);
+        static u64 dorong = 0, buang = 0, habis = 0;
+        const u64 d = spu2AudioPushedFrames(), b = spu2AudioLatencyDroppedFrames(), u = spu2AudioUnderruns();
+        // kecepatan suara = waktu game / waktu nyata: di bawah 100% berarti game lambat dan suara pasti terputus
+        std::printf(" | layar %u fps | suara %.0f%% putus %llu buang %llu\n", mesabo2_fps(), 100.0 * double(d - dorong) / 48000.0 * double(armGetSystemTickFreq()) / double(kini - lalu),
+                    (unsigned long long)(u - habis), (unsigned long long)(b - buang));
+        dorong = d; buang = b; habis = u; std::fflush(stdout);
     }
     lalu = kini;
 }
@@ -69,7 +76,7 @@ struct Layar : GsvkLayar {
 } g_layar;
 std::unique_ptr<GSRasterBackend> buat()
 {
-    MesaBo2Config k{}; k.app_name = "KOF-Switch"; k.vsync = 1; k.min_images = 3;
+    MesaBo2Config k{}; k.app_name = "KOF-Switch"; k.vsync = 1; k.min_images = 3; k.fps_counter = kofOpsi().fps;
     // Resolusi internal selalu 2x (1280x896); ini hanya ukuran gambar yang dikirim ke layar.
     const bool dok = appletGetOperationMode() == AppletOperationMode_Console;
     k.width = dok ? 1920 : 1280; k.height = dok ? 1080 : 720;
@@ -111,6 +118,9 @@ extern "C" Result __wrap_threadCreate(Thread *t, ThreadFunc f, void *a, void *me
 
 u32 __nx_applet_type = AppletType_Application;   // memori aplikasi penuh
 
+extern "C" void __libnx_exception_handler(ThreadExceptionDump *);
+#include "profil_switch.h"
+
 extern std::unique_ptr<GSRasterBackend> (*g_buatPerender)();
 extern void (*g_utasMulai)(const char *);
 
@@ -126,10 +136,10 @@ int main(int, char **)
         static PS2Runtime rt;
         if (!rt.initialize("KOF-Switch")) std::printf("[mulai] runtime gagal\n");
         else if (!rt.loadELF(elf)) std::printf("[mulai] ELF gagal dimuat\n");
-        else { rt.run(); hasil = 0; }
+        else { if (kofOpsi().rekam) perekam::mulai(); rt.run(); hasil = 0; perekam::selesai(); }
     } catch (const std::exception &e) { std::printf("[mulai] exception: %s\n", e.what()); }
     catch (...) { std::printf("[mulai] exception tak dikenal\n"); }
-    std::fflush(stdout); fsdevCommitDevice("sdmc");
+    perekam::selesai(); std::fflush(stdout); fsdevCommitDevice("sdmc");
     std::_Exit(hasil);
 }
 

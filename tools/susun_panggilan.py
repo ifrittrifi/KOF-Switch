@@ -37,7 +37,7 @@ def ds(m):
     if 'runtime' in m[1]:return m[0]
     n['ds']+=1;return m[1]
 # kait: fungsi C++ yang dijalankan tepat di awal fungsi game (bukan saat dilanjutkan penjadwal)
-KAIT={'sub_00380600_0x380600':('kof_cheat.h','kofKaitPerintah')}
+KAIT={'sub_0013B2F0_0x13b2f0':('kof_cheat.h','kofKaitKamera'),'sub_00380600_0x380600':('kof_cheat.h','kofKaitPerintah')}
 baru=set()
 for f in sorted(os.listdir(src)):
     s=open(f'{src}/{f}').read()
