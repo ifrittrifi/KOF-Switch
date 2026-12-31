@@ -27,6 +27,11 @@ static const uint16_t *baris(uint32_t p, uint32_t y)
     default: return t32[y & 31];
     }
 }
+uint32_t blokUjung(uint32_t p, int x, int y)
+{
+    const Format f = format(p); if (p == GS_PSM_CT16S || p >= 0x30) return 31;       // urutan bloknya tidak naik terus
+    const uint32_t o = baris(p, y)[x & ((1 << f.lebar) - 1)]; return p == GS_PSM_T4 ? o >> 9 : o >> 8;
+}
 void tabelSiap()
 {
     const auto fz32 = GSMem::TargetPixelOffset(GS_PSM_Z32), f32 = GSMem::TargetPixelOffset(GS_PSM_CT32), f16 = GSMem::TargetPixelOffset(GS_PSM_CT16),
@@ -124,6 +129,41 @@ void Clut::bentang(const GSTex0Reg &t, const GSTexaReg &texa, uint32_t *k, unsig
         if (!e && t.csm == 0 && n == 256) j = std::min((i & 0xF0u) + dasar, 240u) + (i & 15u);
         if (e) k[i] = pakaiTexa(warna16(isi[j]), true, texa);
         else { k[i] = isi[j] | uint32_t(isi[j + 256]) << 16; if (t.cpsm == GS_PSM_CT24) k[i] = pakaiTexa(k[i], false, texa); }
+    }
+}
+#if defined(__aarch64__)
+#include <arm_acle.h>
+#define GSVK_CRC(a, x) __crc32cd(a, x)
+#else
+#include <nmmintrin.h>
+#define GSVK_CRC(a, x) uint32_t(_mm_crc32_u64(a, x))
+#endif
+}
+namespace gsvk {
+uint64_t sidikCepat(const void *q, size_t n)
+{
+    const uint8_t *p = static_cast<const uint8_t *>(q); uint32_t a = 0x9E3779B9u, b = 0x85EBCA6Bu, c = 0xC2B2AE35u, d = 0x27D4EB2Fu; uint64_t x[4]; const size_t total = n;
+    for (; n >= 32; n -= 32, p += 32) { std::memcpy(x, p, 32); a = GSVK_CRC(a, x[0]); b = GSVK_CRC(b, x[1]); c = GSVK_CRC(c, x[2]); d = GSVK_CRC(d, x[3]); }
+    for (; n >= 8; n -= 8, p += 8) { std::memcpy(x, p, 8); a = GSVK_CRC(a, x[0]); }
+    for (; n; --n) b = GSVK_CRC(b, *p++);
+    const uint64_t r[3] = {uint64_t(a) << 32 | b, uint64_t(c) << 32 | d, total}; return sidik(r, 24, 5);
+}
+UkuranBlok ukuranBlok(uint32_t p)
+{
+    if (enambelas(p)) return {4, 3};
+    if (p == GS_PSM_T8) return {4, 4};
+    if (p == GS_PSM_T4) return {5, 4};
+    return {3, 3};
+}
+void tulisBlok(uint8_t *v, uint32_t psm, uint32_t blok, const uint8_t *data, uint32_t lebar, uint32_t bx, uint32_t by)
+{
+    uint8_t *k = v + (blok * 256u & (VRAM_BYTE - 1)); const UkuranBlok u = ukuranBlok(psm); const uint32_t w = 1u << u.lebar, h = 1u << u.tinggi;
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint16_t *b = baris(psm, y); const size_t o = size_t(by + y) * lebar + bx;     // blok 0 di (0,0) halaman, jadi tabel baris berlaku langsung
+        if (psm == GS_PSM_T8) { const uint8_t *s = data + o; for (uint32_t x = 0; x < w; ++x) k[b[x]] = s[x]; }
+        else if (psm == GS_PSM_T4) { const uint8_t *s = data + o / 2; for (uint32_t x = 0; x < w; ++x) { const uint32_t n = s[x / 2] >> (x & 1) * 4 & 15, a = b[x]; k[a >> 1] = uint8_t((k[a >> 1] & (a & 1 ? 0x0F : 0xF0)) | n << (a & 1) * 4); } }
+        else if (enambelas(psm)) { const uint8_t *s = data + o * 2; for (uint32_t x = 0; x < w; ++x) std::memcpy(k + b[x], s + x * 2, 2); }
+        else { const uint8_t *s = data + o * 4; for (uint32_t x = 0; x < w; x += 2) std::memcpy(k + b[x], s + x * 4, 8); }      // dua piksel mendatar selalu bersebelahan
     }
 }
 uint64_t sidik(const void *q, size_t n, uint64_t h)

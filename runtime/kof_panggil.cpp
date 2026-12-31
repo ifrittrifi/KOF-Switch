@@ -6,18 +6,19 @@ std::atomic<uint64_t> g_kofVsync{0};   // vsync tamu, diisi EeScheduler::complet
 // Simulasi: KOF_LEWATI=detik -> sebelum detik itu gambar tidak digambar dan waktu nyata tidak ditunggu.
 #ifdef SWITCH
 bool kofLewati() { return false; }
+bool kofLewatiPada(uint64_t) { return false; }
 bool kofTurbo() { return false; }
 #else
 #include <cstdlib>
-bool kofLewati()
+bool kofLewatiPada(uint64_t v)
 {
     static const uint64_t batas = std::getenv("KOF_LEWATI") ? uint64_t(std::atof(std::getenv("KOF_LEWATI")) * 60) : 0;
     // KOF_HANYA=detik: di antara potret hanya 4 frame terakhir sebelum kelipatan detik itu yang digambar.
     static const uint64_t hanya = std::getenv("KOF_HANYA") ? uint64_t(std::atof(std::getenv("KOF_HANYA")) * 60) : 0;
     static const uint64_t lebar = std::getenv("KOF_LEBAR") ? std::strtoull(std::getenv("KOF_LEBAR"), nullptr, 10) : 4;
-    const uint64_t v = g_kofVsync.load(std::memory_order_relaxed);
     return v < batas || (hanya && v % hanya < hanya - lebar);
 }
+bool kofLewati() { return kofLewatiPada(g_kofVsync.load(std::memory_order_relaxed)); }
 bool kofTurbo() { static const bool t = std::getenv("KOF_TURBO") != nullptr; return t || kofLewati(); }
 #endif
 

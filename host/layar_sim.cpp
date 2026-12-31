@@ -11,7 +11,7 @@
 #include <vector>
 extern std::atomic<uint64_t> g_kofVsync;
 extern std::unique_ptr<GSRasterBackend> (*g_buatPerender)();
-bool kofLewati();
+bool kofLewatiPada(uint64_t vsync);
 namespace {
 #define F(X) X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkQueueSubmit) X(vkQueueWaitIdle) X(vkCmdPipelineBarrier) X(vkCmdCopyImageToBuffer)
 #define X(n) PFN_##n n##_;
@@ -48,17 +48,20 @@ struct LayarSim : GsvkLayar {
     void batas(VkImageLayout d, VkImageLayout k) { VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER}; b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT; b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT; b.oldLayout = d; b.newLayout = k; b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.image = gbr; b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}; vkCmdPipelineBarrier_(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b); }
     bool mulai(VkCommandBuffer &c, VkImage &g, VkExtent2D &l, uint64_t vsync) override
     {
-        const double t = vsync / 60.0; if (tiap <= 0 || t < nanti) return false;      // hanya frame yang dipotret yang perlu dirakit
-        while (nanti <= t) nanti += tiap;
+        const double t = vsync / 60.0; m_uji = 0;
+        if (ujiDir.empty() && std::getenv("GSVK_UJI")) { const std::string s = std::getenv("GSVK_UJI"); const size_t c = s.find(':'); ujiDir = s.substr(0, c); for (size_t i = c; i != std::string::npos && i + 1 < s.size(); i = s.find(',', i + 1)) uji.push_back(std::strtoull(&s[i + 1], nullptr, 10)); }
+        if (!uji.empty() && vsync >= uji.front()) { m_uji = uji.front(); uji.erase(uji.begin()); }
+        if (!m_uji && (tiap <= 0 || t < nanti)) return false;      // hanya frame yang dipotret yang perlu dirakit
+        while (tiap > 0 && nanti <= t) nanti += tiap;
         m_t = t; VkCommandBufferBeginInfo b{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; vkBeginCommandBuffer_(cmd, &b); batas(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL); c = cmd; g = gbr; l = luas; return true;
     }
     void selesai() override
     {
         batas(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); VkBufferImageCopy r{}; r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; r.imageExtent = {luas.width, luas.height, 1}; vkCmdCopyImageToBuffer_(cmd, gbr, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &r); vkEndCommandBuffer_(cmd);
         VkSubmitInfo s{VK_STRUCTURE_TYPE_SUBMIT_INFO}; s.commandBufferCount = 1; s.pCommandBuffers = &cmd; vkQueueSubmit_(a.antre, 1, &s, VK_NULL_HANDLE); vkQueueWaitIdle_(a.antre);
-        char n[512]; std::snprintf(n, sizeof n, "%s/%07.2f.ppm", dir.c_str(), m_t); FILE *f = std::fopen(n, "wb"); if (!f) return; std::fprintf(f, "P6\n%u %u\n255\n", luas.width, luas.height); std::vector<uint8_t> o(size_t(luas.width) * luas.height * 3); for (size_t i = 0; i < size_t(luas.width) * luas.height; ++i) std::memcpy(&o[i * 3], peta + i * 4, 3); std::fwrite(o.data(), 1, o.size(), f); std::fclose(f);
+        char n[512]; if (m_uji) std::snprintf(n, sizeof n, "%s/%05llu_vulkan.ppm", ujiDir.c_str(), (unsigned long long)m_uji); else std::snprintf(n, sizeof n, "%s/%07.2f.ppm", dir.c_str(), m_t); FILE *f = std::fopen(n, "wb"); if (!f) return; std::fprintf(f, "P6\n%u %u\n255\n", luas.width, luas.height); std::vector<uint8_t> o(size_t(luas.width) * luas.height * 3); for (size_t i = 0; i < size_t(luas.width) * luas.height; ++i) std::memcpy(&o[i * 3], peta + i * 4, 3); std::fwrite(o.data(), 1, o.size(), f); std::fclose(f);
     }
-    double m_t = 0;
+    double m_t = 0; uint64_t m_uji = 0; std::string ujiDir; std::vector<uint64_t> uji;
 };
 std::unique_ptr<GSRasterBackend> buat()
 {
@@ -66,7 +69,7 @@ std::unique_ptr<GSRasterBackend> buat()
     if (const char *e = std::getenv("KOF_LAYAR")) std::sscanf(e, "%ux%u", &luas.width, &luas.height);
     if (const char *e = std::getenv("KOF_POTRET")) { const std::string s = e; const size_t c = s.rfind(':'); dir = s.substr(0, c); tiap = c == std::string::npos ? 5 : std::atof(s.c_str() + c + 1); }
     if (!siap()) return nullptr;
-    static LayarSim l; GsvkAturan r; r.layar = &l; r.profil = kofProfil(); r.lewati = kofLewati; r.folder = std::getenv("KOF_CACHE"); if (const char *e = std::getenv("KOF_SKALA")) r.skala = std::atoi(e);
+    static LayarSim l; GsvkAturan r; r.layar = &l; r.profil = kofProfil(); r.lewati = kofLewatiPada; r.folder = std::getenv("KOF_CACHE"); if (const char *e = std::getenv("KOF_SKALA")) r.skala = std::atoi(e);
     return gsvk_buat(a, r);
 }
 }

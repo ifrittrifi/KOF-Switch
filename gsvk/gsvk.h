@@ -32,7 +32,7 @@ struct GsvkAturan {
     GsvkLayar *layar = nullptr;
     GsvkProfil *profil = nullptr;
     void (*log)(const char *) = nullptr;
-    bool (*lewati)() = nullptr;            // simulasi: true = jangan menggambar (mempercepat menuju adegan tertentu)
+    bool (*lewati)(uint64_t vsync) = nullptr;            // simulasi: true = jangan menggambar (mempercepat menuju adegan tertentu)
 };
 struct GsvkHitung { uint64_t frame, prim, gambar, pass, unggahTekstur, bacaBalik, pipa; double detikGs, detikTunggu; };
 

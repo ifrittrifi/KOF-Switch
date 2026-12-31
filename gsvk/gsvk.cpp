@@ -30,7 +30,6 @@ struct Target {
     uint64_t versi = 1, versiSalin = 0; std::vector<uint32_t> gen; std::vector<Kotak> tunda;
 };
 struct Tekstur { Gambar g; uint8_t amin, amax; uint64_t pakai, isi; };
-struct Entri { uint32_t gen; uint64_t isi; };
 
 // Kunci pipeline; tiap medan menjadi konstanta spesialisasi atau keadaan tetap.
 struct Pipa {
@@ -44,40 +43,47 @@ struct Kerja {                                       // semua yang menentukan sa
     uint8_t atst, aref, afail, zmau, amin, amax, adaA, isi;
 };
 
-enum Jenis : uint32_t { J_KEADAAN, J_PRIM, J_CLUT, J_TRX, J_DATA, J_TAMPIL, J_HAPUS, J_TULIS, J_BALIK, J_LOMPAT, J_ULANG };
+enum Jenis : uint32_t { J_KEADAAN, J_PRIM, J_CLUT, J_TRX, J_DATA, J_TAMPIL, J_HAPUS, J_TULIS, J_BALIK, J_LOMPAT, J_ISI };
 struct Kepala { uint32_t jenis, n; };
 
 class Perender final : public GSRasterBackend {
 public:
     Perender(const GsvkAlat &a, const GsvkAturan &r) : m_r(r), S(r.skala) { alatSiap(a, r.log); tabelSiap(); m_cpu.SetRasterThreads(1); siapAwal(); m_ring.resize(RING); m_utas = std::thread([this] { lari(); }); }
-    ~Perender() override { tuntas(); m_henti = true; bangun(); m_utas.join(); vkDeviceWaitIdle_(A.alat); simpanPipa(); }
+    ~Perender() override { tuntas(); m_henti = true; bangun(); m_utas.join(); vkDeviceWaitIdle_(A.alat); simpanPipa(); laporan(); }
+    static void laporan() { const double n = std::max<double>(H.frame, 1); catat("[gsvk] %llu frame; rata per frame: prim %.0f gambar %.0f pass %.1f tekstur baru %.1f baca balik %.2f; pipeline %llu; thread GS %.2f ms (tunggu GPU %.2f ms)", (unsigned long long)H.frame, H.prim / n, H.gambar / n, H.pass / n, H.unggahTekstur / n, H.bacaBalik / n, (unsigned long long)H.pipa, H.detikGs * 1000 / n, H.detikTunggu * 1000 / n); }
 
     // ---- sisi thread game ----
     void Initialize(uint8_t *v, uint32_t n) override { tuntas(); m_cpu.Initialize(v, n); m_vram = v; }
     void Reset() override { tuntas(); m_cpu.Reset(); }
     bool Hemat() const override { return true; }
-    void Keadaan(const GSDrawState &s) override { std::memcpy(pesan(J_KEADAAN, sizeof s), &s, sizeof s); terbit(); }
+    void Keadaan(const GSDrawState &s) override { if (m_uji) m_ujiSt = s; std::memcpy(pesan(J_KEADAAN, sizeof s), &s, sizeof s); terbit(); }
     void Prim(const GSVertex *v, int n, GSPrimType t, bool sambung) override
     {
-        if (m_r.lewati && m_r.lewati()) return;
+        if (m_uji) { GSPrimitiveBatch b; b.state = m_ujiSt; b.vertexCount = uint8_t(n); for (int i = 0; i < n; ++i) b.vertices[i] = v[i]; m_uji->Submit(b); }
+        if (m_lewatKini) return;
         uint8_t *p = pesan(J_PRIM, 8 + n * sizeof(GSVertex)); p[0] = uint8_t(n); p[1] = uint8_t(t); p[2] = sambung;
         std::memcpy(p + 8, v, n * sizeof(GSVertex)); terbit();
     }
     void Submit(const GSPrimitiveBatch &b) override { Keadaan(b.state); Prim(b.vertices.data(), b.vertexCount, b.state.prim.type, false); }
     void LoadClut(const GSTex0Reg &t, const GSTexClutReg &c) override
-    { uint8_t *p = pesan(J_CLUT, sizeof t + sizeof c); std::memcpy(p, &t, sizeof t); std::memcpy(p + sizeof t, &c, sizeof c); terbit(); }
-    void BeginTransfer(const GSTransferCommand &c) override { std::memcpy(pesan(J_TRX, sizeof c), &c, sizeof c); terbit(); }
+    { if (m_uji) m_uji->LoadClut(t, c); uint8_t *p = pesan(J_CLUT, sizeof t + sizeof c); std::memcpy(p, &t, sizeof t); std::memcpy(p + sizeof t, &c, sizeof c); terbit(); }
+    void BeginTransfer(const GSTransferCommand &c) override { if (m_uji) m_uji->BeginTransfer(c); std::memcpy(pesan(J_TRX, sizeof c), &c, sizeof c); terbit(); }
     void UploadImage(const uint8_t *d, uint32_t n) override
     {
-        while (d && n) { const uint32_t k = std::min(n, 1u << 20); uint8_t *p = pesan(J_DATA, 4 + k); std::memcpy(p, &k, 4); std::memcpy(p + 4, d, k); terbit(); d += k; n -= k; }
+        if (m_uji) m_uji->UploadImage(d, n);
+        if (!d || !n) return;
+        if (n >= 1024 && n <= (4u << 20)) {                                            // data besar: kenali dari sidik, simpan sekali
+            Isi *i = simpanIsi(d, n); std::memcpy(pesan(J_ISI, sizeof i), &i, sizeof i); terbit(); return;
+        }
+        while (n) { const uint32_t k = std::min(n, 1u << 20); uint8_t *p = pesan(J_DATA, 4 + k); std::memcpy(p, &k, 4); std::memcpy(p + 4, d, k); terbit(); d += k; n -= k; }
     }
     void Flush() override {}
     void TextureFlush() override {}
     void Sync(GSSyncReason) override {}
-    void Tampil(const GSPresentationRequest &q) override { uint8_t *p = pesan(J_TAMPIL, sizeof q + 1); std::memcpy(p, &q, sizeof q); p[sizeof q] = m_r.lewati && m_r.lewati(); terbit();
-        // Thread game paling jauh dua frame di depan gambar: latensi tombol tetap kecil dan antrean tidak menumpuk.
-        ++m_dikirim; if (m_dikirim - m_tampil.load(std::memory_order_acquire) <= 2) return;
-        std::unique_lock<std::mutex> l(m_kunci); m_cv.notify_one(); while (m_dikirim - m_tampil.load(std::memory_order_acquire) > 2) m_cvHabis.wait_for(l, std::chrono::milliseconds(1)); }
+    void Tampil(const GSPresentationRequest &q) override { uji(q); uint8_t *p = pesan(J_TAMPIL, sizeof q + 1); std::memcpy(p, &q, sizeof q); p[sizeof q] = m_lewatKini; terbit(); if (m_r.lewati) m_lewatKini = m_r.lewati(q.vsyncTick);
+        // Thread game paling jauh satu frame di depan gambar: latensi tombol tetap kecil dan antrean tidak menumpuk.
+        ++m_dikirim; if (m_dikirim - m_tampil.load(std::memory_order_acquire) <= 1) return;
+        std::unique_lock<std::mutex> l(m_kunci); m_cv.notify_one(); while (m_dikirim - m_tampil.load(std::memory_order_acquire) > 1) m_cvHabis.wait_for(l, std::chrono::milliseconds(1)); }
     PresentationFrame Present(const GSPresentationRequest &) override { return {}; }
     bool ClearFramebuffer(const GSContext &c, uint32_t rgba) override
     { uint8_t *p = pesan(J_HAPUS, sizeof c + 4); std::memcpy(p, &c, sizeof c); std::memcpy(p + sizeof c, &rgba, 4); terbit(); return true; }
@@ -91,6 +97,39 @@ public:
     GSTransferSnapshot GetTransferSnapshot() const override { const_cast<Perender *>(this)->tuntas(); return m_cpu.GetTransferSnapshot(); }
 
 private:
+    // Gudang isi unggahan. Game PS2 mengirim ulang tekstur yang sama tiap frame; di sini cukup sidiknya yang dihitung ulang.
+    struct Isi { uint64_t sidik; uint32_t n; std::atomic<int> pakai{0}; uint64_t kapan; std::unique_ptr<uint8_t[]> d; };
+    std::unordered_map<uint64_t, std::unique_ptr<Isi>> m_gudang; size_t m_gudangByte = 0; uint64_t m_gudangJam = 0;
+    Isi *simpanIsi(const uint8_t *d, uint32_t n)
+    {
+        const uint64_t h = sidikCepat(d, n); auto &s = m_gudang[h]; ++m_gudangJam;
+        if (!s) {
+            s = std::make_unique<Isi>(); s->sidik = h; s->n = n; s->d.reset(new uint8_t[n]); std::memcpy(s->d.get(), d, n); s->kapan = m_gudangJam; m_gudangByte += n;
+            Isi *baru = s.get(); baru->pakai.fetch_add(1, std::memory_order_relaxed);
+            if (m_gudangByte > (64u << 20)) {                                          // buang yang paling lama tidak dipakai dan tidak dirujuk VRAM
+                std::vector<Isi *> u; for (auto &[k, v] : m_gudang) if (v->pakai.load(std::memory_order_acquire) == 0) u.push_back(v.get());
+                std::sort(u.begin(), u.end(), [](Isi *a, Isi *b) { return a->kapan < b->kapan; });
+                for (Isi *i : u) { if (m_gudangByte < (40u << 20)) break; m_gudangByte -= i->n; m_gudang.erase(i->sidik); }
+            }
+            return baru;
+        }
+        s->kapan = m_gudangJam; s->pakai.fetch_add(1, std::memory_order_relaxed); return s.get();
+    }
+    // Uji efek: GSVK_UJI=dir:vsync,vsync,... Mulai 3 vblank sebelumnya, VRAM disalin ke GS perangkat lunak yang lalu menerima
+    // perintah yang sama persis; hasil tampilannya disimpan sebagai acuan (dir/<vsync>_acuan.ppm).
+    std::unique_ptr<GSCpuBackend> m_uji; GSDrawState m_ujiSt{}; std::vector<uint8_t> m_ujiVram; std::vector<uint64_t> m_ujiDaftar; std::string m_ujiDir; bool m_ujiBaca = false;
+    void uji(const GSPresentationRequest &q)
+    {
+        if (!m_ujiBaca) { m_ujiBaca = true; if (const char *e = std::getenv("GSVK_UJI")) { const std::string s = e; const size_t c = s.find(':'); m_ujiDir = s.substr(0, c); for (size_t i = c; i != std::string::npos && i + 1 < s.size(); i = s.find(',', i + 1)) m_ujiDaftar.push_back(std::strtoull(&s[i + 1], nullptr, 10)); } }
+        if (m_ujiDaftar.empty()) return;
+        const uint64_t t = m_ujiDaftar.front();
+        if (!m_uji && q.vsyncTick + 3 >= t) { SnapshotVram(m_ujiVram); m_uji = std::make_unique<GSCpuBackend>(); m_uji->Initialize(m_ujiVram.data(), uint32_t(m_ujiVram.size())); m_ujiSt = m_st; }
+        else if (m_uji && q.vsyncTick >= t) {
+            m_uji->Flush(); m_uji->Sync(GSSyncReason::Presentation); PresentationFrame f = m_uji->Present(q);
+            if (f) { char n[512]; std::snprintf(n, 512, "%s/%05llu_acuan.ppm", m_ujiDir.c_str(), (unsigned long long)t); if (FILE *o = std::fopen(n, "wb")) { std::fprintf(o, "P6\n%u %u\n255\n", f.width, f.height); for (uint32_t y = 0; y < f.height; ++y) for (uint32_t x = 0; x < f.width; ++x) std::fwrite(&f.pixels[(y * 640 + x) * 4], 1, 3, o); std::fclose(o); } }
+            m_uji.reset(); m_ujiDaftar.erase(m_ujiDaftar.begin());
+        }
+    }
     // ---- antrean satu penulis satu pembaca ----
     static constexpr uint32_t RING = 16u << 20;
     std::vector<uint8_t> m_ring; std::atomic<uint64_t> m_tulis{0}, m_baca{0}; uint64_t m_siap = 0, m_dikirim = 0; std::atomic<uint64_t> m_tampil{0};
@@ -144,10 +183,10 @@ private:
     }
 
     // ---- sisi thread GS ----
-    GsvkAturan m_r; const int S; GSCpuBackend m_cpu; uint8_t *m_vram = nullptr; Clut m_clut;
+    bool m_lewatKini = false; GsvkAturan m_r; const int S; GSCpuBackend m_cpu; uint8_t *m_vram = nullptr; Clut m_clut;
     GSDrawState m_st{}; bool m_siapkan = true, m_lewat = false;
     std::vector<std::unique_ptr<Target>> m_target; Target *m_milik[HALAMAN]{}; bool m_sama[HALAMAN]{}; uint32_t m_gen[HALAMAN]{}, m_genKini = 0;
-    std::unordered_map<uint64_t, Entri> m_entri; std::unordered_map<uint64_t, std::unique_ptr<Tekstur>> m_tekstur; uint64_t m_byteTekstur = 0;
+    std::unordered_map<uint64_t, std::unique_ptr<Tekstur>> m_tekstur; uint64_t m_byteTekstur = 0;
     Gambar m_putih; uint32_t m_palet[256]; uint64_t m_kunciPalet = 0, m_sidikPalet = 0;
     GSTransferCommand m_trx{}; bool m_trxAktif = false;
 
@@ -158,14 +197,59 @@ private:
         case J_PRIM: prim(reinterpret_cast<const GSVertex *>(p + 8), p[0], GSPrimType(p[1]), p[2]); break;
         case J_CLUT: { GSTex0Reg t; GSTexClutReg c; std::memcpy(&t, p, sizeof t); std::memcpy(&c, p + sizeof t, sizeof c); unggahSelesai();
             if (!terindeks(t.psm) || t.cld == 0 || t.cld > 5) break;
+            uint64_t kc = uint64_t(t.csa) << 8 ^ uint64_t(t.cpsm) << 16 ^ uint64_t(t.csm) << 24 ^ uint64_t(terindeks4(t.psm)) << 25 ^ uint64_t(c.cbw) << 32 ^ uint64_t(c.cou) << 40 ^ uint64_t(c.cov) << 48; bool milikGpu = false;
+            if (t.csm == 0 && t.cld == 1) {
+                tiapBlok(t.cpsm, t.cbp, 1, 0, 0, 15, terindeks4(t.psm) ? 1 : 15, [&](uint32_t i, int, int) { kc = (kc ^ m_blok[i % m_blok.size()].sidik) * 0x9E3779B97F4A7C15ull; kc ^= kc >> 31; Target *g = m_milik[i / 32 % HALAMAN]; milikGpu |= g && !m_sama[i / 32 % HALAMAN]; });
+                if (!milikGpu && kc == m_clutTerakhir) break;
+                m_clutTerakhir = milikGpu ? 0 : kc;
+            } else m_clutTerakhir = 0;
             pastikanVram(t.cpsm, t.cbp, t.csm ? std::max<uint32_t>(c.cbw, 1) : 1, 0, 0, 15, 15); if (m_clut.muat(m_vram, t, c)) m_siapkan = true; break; }
         case J_TRX: unggahSelesai(); std::memcpy(&m_trx, p, sizeof m_trx); transfer(); break;
-        case J_DATA: { uint32_t n; std::memcpy(&n, p, 4); m_cpu.UploadImage(p + 4, n); m_siapkan = true; break; }
+        case J_DATA: { uint32_t n; std::memcpy(&n, p, 4); data(p + 4, n); break; }
+        case J_ISI: { Isi *i; std::memcpy(&i, p, sizeof i); isiMasuk(i); i->pakai.fetch_sub(1, std::memory_order_release); break; }
         case J_TAMPIL: { GSPresentationRequest q; std::memcpy(&q, p, sizeof q); unggahSelesai(); tampil(q, p[sizeof q]); m_tampil.fetch_add(1, std::memory_order_release); m_cvHabis.notify_all(); break; }
         case J_HAPUS: { GSContext c; uint32_t w; std::memcpy(&c, p, sizeof c); std::memcpy(&w, p + sizeof c, 4); hapus(c, w); break; }
-        case J_TULIS: { uint32_t a[6]; std::memcpy(a, p, sizeof a); m_cpu.WriteVram(a[0], a[1], a[2], a[3], a[4], a[5]); vramBerubah(a[0], a[1], a[2], a[3], a[4], 1, 1); m_siapkan = true; break; }
-        case J_BALIK: unggahSelesai(); for (auto &t : m_target) balik(*t); break;
+        case J_TULIS: { uint32_t a[6]; std::memcpy(a, p, sizeof a); wujud(a[0], a[1], a[2], a[3], a[4], a[3], a[4]); m_cpu.WriteVram(a[0], a[1], a[2], a[3], a[4], a[5]); vramBerubah(a[0], a[1], a[2], a[3], a[4], 1, 1); m_siapkan = true; break; }
+        case J_BALIK: unggahSelesai(); for (auto &t : m_target) balik(*t); wujudSemua(); break;
         }
+    }
+
+    // ---- isi VRAM yang ditunda ----
+    // Tiap blok 256 byte punya sidik isi. Unggahan utuh hanya mencatat sidik dan rujukan; byte-nya baru ditulis ke VRAM
+    // bila CPU benar-benar membacanya (tekstur baru, CLUT, transfer balik).
+    struct Unggah { Isi *isi; uint32_t psm, lebar; int sisa; };
+    struct Blok { uint64_t sidik = 0; Unggah *u = nullptr; uint16_t bx = 0, by = 0; };
+    std::vector<Blok> m_blok = std::vector<Blok>(VRAM_BYTE / 256); std::vector<Unggah *> m_bebas; uint64_t m_sidikUnik = 1; bool m_trxCpu = false;
+    void lepasBlok(Blok &b) { if (Unggah *u = b.u) { b.u = nullptr; if (--u->sisa == 0) { u->isi->pakai.fetch_sub(1, std::memory_order_release); m_bebas.push_back(u); } } }
+    void wujudBlok(uint32_t i) { Blok &b = m_blok[i % m_blok.size()]; if (b.u) { tulisBlok(m_vram, b.u->psm, i, b.u->isi->d.get(), b.u->lebar, b.bx, b.by); lepasBlok(b); } }
+    template <class F> static void tiapBlok(uint32_t psm, uint32_t blok, uint32_t bw, int x0, int y0, int x1, int y1, F &&f)
+    {
+        const UkuranBlok u = ukuranBlok(psm); const int geser = psm == GS_PSM_T4 ? 9 : 8;
+        for (int y = y0 >> u.tinggi << u.tinggi; y <= y1; y += 1 << u.tinggi) for (int x = x0 >> u.lebar << u.lebar; x <= x1; x += 1 << u.lebar) f(alamat(psm, blok, bw, x, y) >> geser, x, y);
+    }
+    void wujud(uint32_t psm, uint32_t blok, uint32_t bw, int x0, int y0, int x1, int y1) { tiapBlok(psm, blok, bw, x0, y0, x1, y1, [&](uint32_t i, int, int) { wujudBlok(i); }); }
+    void wujudSemua() { for (uint32_t i = 0; i < m_blok.size(); ++i) wujudBlok(i); }
+    void isiMasuk(Isi *isi)
+    {
+        const auto &b = m_trx.bitbltbuf; const int x = m_trx.trxpos.dsax, y = m_trx.trxpos.dsay, w = m_trx.trxreg.rrw, h = m_trx.trxreg.rrh; const uint32_t psm = b.dpsm, bw = std::max<uint32_t>(b.dbw, 1);
+        const UkuranBlok u = ukuranBlok(psm); const int mx = (1 << u.lebar) - 1, my = (1 << u.tinggi) - 1; const uint32_t bit = format(psm).bit;
+        const bool utuh = m_trxAktif && !m_trxCpu && w && h && !((x | w) & mx) && !((y | h) & my) && uint64_t(w) * h * bit / 8 == isi->n && psm != GS_PSM_CT24 && psm != GS_PSM_Z24 && psm != GS_PSM_T8H && psm != GS_PSM_T4HL && psm != GS_PSM_T4HH;
+        if (!utuh) { data(isi->d.get(), isi->n); return; }
+        Unggah *g; if (m_bebas.empty()) g = new Unggah; else { g = m_bebas.back(); m_bebas.pop_back(); }
+        *g = {isi, psm, uint32_t(w), 1}; isi->pakai.fetch_add(1, std::memory_order_relaxed);
+        tiapBlok(psm, b.dbp, bw, x, y, x + w - 1, y + h - 1, [&](uint32_t i, int px, int py) {
+            Blok &k = m_blok[i % m_blok.size()]; lepasBlok(k); k.u = g; k.bx = uint16_t(px - x); k.by = uint16_t(py - y); ++g->sisa;
+            k.sidik = (isi->sidik ^ (uint64_t(k.by) << 16 | k.bx) * 0x9E3779B97F4A7C15ull ^ uint64_t(psm) << 56) * 0xC2B2AE3D27D4EB4Full;
+        });
+        if (--g->sisa == 0) { isi->pakai.fetch_sub(1, std::memory_order_release); m_bebas.push_back(g); }
+        m_trxLazy = true; unggahSelesai();
+    }
+    bool m_trxLazy = false; uint64_t m_clutTerakhir = 0;
+    void data(const uint8_t *d, uint32_t n)                                          // jalur biasa: potongan atau bentuk yang tidak pas blok
+    {
+        if (!m_trxAktif) return;
+        if (!m_trxCpu) { const auto &b = m_trx.bitbltbuf; m_trxCpu = true; if (m_trx.trxreg.rrw && m_trx.trxreg.rrh) wujud(b.dpsm, b.dbp, std::max<uint32_t>(b.dbw, 1), m_trx.trxpos.dsax, m_trx.trxpos.dsay, m_trx.trxpos.dsax + m_trx.trxreg.rrw - 1, m_trx.trxpos.dsay + m_trx.trxreg.rrh - 1); m_cpu.BeginTransfer(m_trx); }
+        m_cpu.UploadImage(d, n); m_siapkan = true;
     }
 
     // ---- VRAM <-> target ----
@@ -181,6 +265,8 @@ private:
     {
         if (w <= 0 || h <= 0) return;
         ++m_genKini; tandai();
+        if (!m_trxLazy) tiapBlok(psm, blok, bw, x, y, x + w - 1, y + h - 1, [&](uint32_t i, int, int) { Blok &k = m_blok[i % m_blok.size()]; lepasBlok(k); k.sidik = ++m_sidikUnik; });
+        m_trxLazy = false;
         tiapHalaman(psm, blok, bw, x, y, x + w - 1, y + h - 1, [&](uint32_t p) {
             m_gen[p] = m_genKini; Target *t = m_milik[p];
             if (!t) return;
@@ -199,6 +285,7 @@ private:
         tandai(); std::vector<Target *> perlu;
         tiapHalaman(psm, blok, bw, x0, y0, x1, y1, [&](uint32_t p) { Target *t = m_milik[p]; if (t && !m_sama[p] && std::find(perlu.begin(), perlu.end(), t) == perlu.end()) perlu.push_back(t); });
         for (Target *t : perlu) balik(*t);
+        wujud(psm, blok, bw, x0, y0, x1, y1);
     }
     void balik(Target &t)
     {
@@ -222,6 +309,7 @@ private:
         vkCmdCopyImageToBuffer_(c, t.bantu.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, k.buf, 1, &r);
         kirim(true); m_vb = {}; m_ib = {};
         const uint32_t *s = reinterpret_cast<const uint32_t *>(k.p); const bool e = enambelas(t.psm);
+        for (uint32_t i = 0; i < t.gen.size(); ++i) { const uint32_t p = (t.fbp + i) % HALAMAN; if (m_milik[p] == &t && !m_sama[p]) for (uint32_t j = 0; j < 32; ++j) { wujudBlok(p * 32 + j); m_blok[p * 32 + j].sidik = ++m_sidikUnik; } }
         for (int y = y0; y < y1; ++y) for (int x = 0; x < t.w; ++x) {
             const uint32_t hal = (t.fbp + (y / tb) * t.fbw + (x >> 6)) % HALAMAN;
             if (m_milik[hal] != &t) continue;
@@ -243,6 +331,7 @@ private:
         if (k.kosong()) return;
         if (t.z) { if (sekali("muat-z")) catat("[gsvk] kedalaman fbp %x diisi CPU: diabaikan", t.fbp); return; }
         akhiriPass(); bantu(t); const uint32_t w = k.x1 - k.x0 + 1, h = k.y1 - k.y0 + 1; VkCommandBuffer c = cmdUtama();
+        wujud(t.psm, blokDasar(t), t.fbw, k.x0, k.y0, k.x1, k.y1);
         const Kepingan b = ambil(VkDeviceSize(w) * h * 4); uint8_t lo, hi; const GSTexaReg tx{128, false, 128};
         std::vector<uint32_t> tmp(size_t(w) * h);
         bacaTekstur(m_vram, t.psm, blokDasar(t), t.fbw, k.x0, k.y0, w, h, nullptr, enambelas(t.psm) ? GSTexaReg{0, false, 128} : tx, tmp.data(), lo, hi);
@@ -282,7 +371,7 @@ private:
     {
         const Format f = format(psm); fbw = std::max(fbw, 1u); const int tb = 1 << f.tinggi; Target *t = nullptr;
         for (auto &x : m_target) if (x->z == z && x->fbp == fbp && x->fbw == fbw && format(x->psm).bit == f.bit) { t = x.get(); break; }
-        tinggi = std::clamp((tinggi + tb - 1) / tb * tb, tb, 1024);
+        tinggi = std::clamp((tinggi + tb - 1) / tb * tb, tb, std::clamp(int((HALAMAN - fbp % HALAMAN) / fbw) * tb, tb, 1024));   // tidak melewati ujung VRAM
         if (!t) {
             m_target.push_back(std::make_unique<Target>()); t = m_target.back().get(); t->z = z; t->fbp = fbp; t->fbw = fbw; t->w = fbw * 64; t->h = tinggi;
             t->psm = psm; t->gen.assign(size_t(tinggi / tb) * fbw, 0); buatGambar(*t);
@@ -306,8 +395,8 @@ private:
     }
     void transfer()
     {
-        m_cpu.BeginTransfer(GSTransferCommand{}); const auto &b = m_trx.bitbltbuf; const int w = m_trx.trxreg.rrw, h = m_trx.trxreg.rrh;
-        if (m_trx.direction == 0) { m_cpu.BeginTransfer(m_trx); m_trxAktif = true; return; }
+        const auto &b = m_trx.bitbltbuf; const int w = m_trx.trxreg.rrw, h = m_trx.trxreg.rrh;
+        if (m_trx.direction == 0) { m_trxAktif = true; m_trxCpu = false; return; }
         if (m_trx.direction > 2 || !w || !h) { m_cpu.BeginTransfer(m_trx); return; }
         const uint32_t sbw = std::max<uint32_t>(b.sbw, 1), dbw = std::max<uint32_t>(b.dbw, 1); const int sx = m_trx.trxpos.ssax, sy = m_trx.trxpos.ssay, dx = m_trx.trxpos.dsax, dy = m_trx.trxpos.dsay;
         tandai();
@@ -342,8 +431,8 @@ private:
     }
     Sumber cariTekstur(int w, int h, Target *kini)
     {
-        const GSTex0Reg &x = m_st.context.tex0; const uint32_t bw = std::max<uint32_t>(x.tbw, 1); Target *gpu = nullptr; uint32_t gen = 0; bool campur = false;
-        tiapHalaman(x.psm, x.tbp0, bw, 0, 0, w - 1, h - 1, [&](uint32_t p) { Target *t = m_milik[p]; gen = std::max(gen, m_gen[p]); if (t && !m_sama[p]) { campur |= gpu && gpu != t; gpu = t; } });
+        const GSTex0Reg &x = m_st.context.tex0; const uint32_t bw = std::max<uint32_t>(x.tbw, 1); Target *gpu = nullptr;
+        tiapHalaman(x.psm, x.tbp0, bw, 0, 0, w - 1, h - 1, [&](uint32_t p) { Target *t = m_milik[p]; if (t && !m_sama[p]) gpu = t; });
         int gx, gy;
         if (Target *t = m_milik[x.tbp0 / 32 % HALAMAN]; t && (gpu || (t == kini)) && !terindeks(x.psm) && dalam(*t, x, gx, gy) && format(x.psm).bit == format(t->psm).bit) {
             segarkan(*t, std::min(gy + h, t->h)); VkImageView v = t->g.view; uint64_t n = t->g.nomor;
@@ -353,7 +442,7 @@ private:
         if (gpu) {
             char k[96]; std::snprintf(k, 96, "tekstur tbp %x tbw %u psm %x dari target %x fbw %u psm %x", x.tbp0, bw, x.psm, gpu->fbp, gpu->fbw, gpu->psm);
             if (sekali(k)) catat("[gsvk] %s: lewat CPU", k);
-            pastikanVram(x.psm, x.tbp0, bw, 0, 0, w - 1, h - 1); gen = m_genKini;
+            pastikanVram(x.psm, x.tbp0, bw, 0, 0, w - 1, h - 1);
         }
         // palet
         uint64_t sp = 0;
@@ -362,17 +451,11 @@ private:
             if (kp != m_kunciPalet) { m_kunciPalet = kp; const unsigned n = terindeks4(x.psm) ? 16 : 256; m_clut.bentang(x, m_st.texa, m_palet, n); m_sidikPalet = sidik(m_palet, n * 4, n); }
             sp = m_sidikPalet;
         } else if (x.psm != GS_PSM_CT32) sp = uint64_t(m_st.texa.ta0) | uint64_t(m_st.texa.ta1) << 8 | uint64_t(m_st.texa.aem) << 16 | 1ull << 20;
-        const uint64_t bentuk[2] = {uint64_t(x.tbp0) | uint64_t(bw) << 16 | uint64_t(x.psm) << 24 | uint64_t(w) << 32 | uint64_t(h) << 48, sp};
-        const uint64_t kunci = sidik(bentuk, 16, 7);
-        auto e = m_entri.find(kunci); Tekstur *t = nullptr;
-        if (e != m_entri.end() && e->second.gen >= gen) if (auto i = m_tekstur.find(e->second.isi); i != m_tekstur.end()) t = i->second.get();
-        if (!t) {
-            uint64_t si = sidik(&bentuk[0], 16, 9); if (x.tbp0 % 32 == 0) { const uint64_t b2[2] = {bentuk[0] >> 16, sp}; si = sidik(b2, 16, 9); }   // isi sama di alamat lain = gambar sama
-            uint32_t akhir = ~0u; tiapHalaman(x.psm, x.tbp0, bw, 0, 0, w - 1, h - 1, [&](uint32_t p) { if (p != akhir) si = sidik(m_vram + p * BYTE_HALAMAN, BYTE_HALAMAN, si); akhir = p; });
-            auto &slot = m_tekstur[si];
-            if (!slot) { slot = std::make_unique<Tekstur>(); slot->isi = si; unggahTekstur(*slot, x, bw, w, h); }
-            t = slot.get(); m_entri[kunci] = {gen, si};
-        }
+        uint64_t si = (uint64_t(bw) << 40 ^ uint64_t(x.psm) << 32 ^ uint64_t(w) << 16 ^ uint64_t(h)) * 0x9E3779B97F4A7C15ull ^ sp;     // isi sama di alamat lain = gambar sama
+        tiapBlok(x.psm, x.tbp0, bw, 0, 0, w - 1, h - 1, [&](uint32_t i, int, int) { si = (si ^ m_blok[i % m_blok.size()].sidik) * 0xC2B2AE3D27D4EB4Full; si ^= si >> 29; });
+        auto &slot = m_tekstur[si];
+        if (!slot) { wujud(x.psm, x.tbp0, bw, 0, 0, w - 1, h - 1); slot = std::make_unique<Tekstur>(); slot->isi = si; unggahTekstur(*slot, x, bw, w, h); }
+        Tekstur *t = slot.get();
         t->pakai = H.frame;
         return {t->g.view, t->g.nomor, w, h, t->amin, t->amax, 0, 0, 0, true, true};
     }
@@ -720,6 +803,7 @@ private:
     {
         ++H.frame;
         if (lewat) { tembak(); return; }
+        static const int lapor = std::getenv("GSVK_LAPOR") ? std::atoi(std::getenv("GSVK_LAPOR")) : 0; static int ke = 0; if (lapor && ++ke % lapor == 0) { H.frame = lapor; laporan(); H = GsvkHitung{}; H.frame = 1; }
         const bool a = q.pmode & 1, b = q.pmode & 2; uint64_t df = a ? q.dispfb1 : q.dispfb2, ds = a ? q.display1 : q.display2; uint32_t fbw = df >> 9 & 63; Target *t = nullptr; int w = 640, h = 448, ox = 0, oy = 0;
         if (a && b && sekali("dua-crt")) catat("[gsvk] dua sirkuit: pmode %llx dispfb %llx/%llx display %llx/%llx", (unsigned long long)q.pmode, (unsigned long long)q.dispfb1, (unsigned long long)q.dispfb2, (unsigned long long)q.display1, (unsigned long long)q.display2);
         if ((a || b) && fbw) {
@@ -739,14 +823,13 @@ private:
             }
             m_r.layar->selesai();
         }
-        if (H.frame % 600 == 0) { simpanPipa(); }
+        if (H.frame % 600 == 0) { simpanPipa(); laporan(); }
         if (H.frame % 120 == 0) buangTekstur();
     }
     void buangTekstur()
     {
         const uint64_t batas = m_byteTekstur > (256u << 20) ? 60 : 1200;
         for (auto i = m_tekstur.begin(); i != m_tekstur.end();) if (H.frame - i->second->pakai > batas) { m_byteTekstur -= size_t(i->second->g.w) * i->second->g.h * 4; gambarBuang(i->second->g); i = m_tekstur.erase(i); } else ++i;
-        if (m_entri.size() > 20000) m_entri.clear();
     }
 };
 }
