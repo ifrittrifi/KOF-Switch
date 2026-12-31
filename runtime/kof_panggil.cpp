@@ -12,7 +12,10 @@ bool kofTurbo() { return false; }
 bool kofLewati()
 {
     static const uint64_t batas = std::getenv("KOF_LEWATI") ? uint64_t(std::atof(std::getenv("KOF_LEWATI")) * 60) : 0;
-    return g_kofVsync.load(std::memory_order_relaxed) < batas;
+    // KOF_HANYA=detik: di antara potret hanya 4 frame terakhir sebelum kelipatan detik itu yang digambar.
+    static const uint64_t hanya = std::getenv("KOF_HANYA") ? uint64_t(std::atof(std::getenv("KOF_HANYA")) * 60) : 0;
+    const uint64_t v = g_kofVsync.load(std::memory_order_relaxed);
+    return v < batas || (hanya && v % hanya < hanya - 4);
 }
 bool kofTurbo() { static const bool t = std::getenv("KOF_TURBO") != nullptr; return t || kofLewati(); }
 #endif

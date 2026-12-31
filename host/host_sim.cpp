@@ -93,7 +93,7 @@ void BeginDrawing() {}
 void ClearBackground(Color) {}
 void EndDrawing()
 {
-    if (g_every > 0 && now() >= g_nextShot) { shot(now()); while (g_nextShot <= now()) g_nextShot += g_every; }
+    if (g_every > 0 && now() >= g_nextShot) { shot(now()); while (g_nextShot <= now()) g_nextShot += g_every; }   // g_vNext
     g_next += std::chrono::microseconds(16667);
     if (g_next < Clock::now()) g_next = Clock::now(); else std::this_thread::sleep_until(g_next);
 }
