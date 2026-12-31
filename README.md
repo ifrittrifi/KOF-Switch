@@ -11,7 +11,7 @@ The King of Fighters 2006 (PS2, SLUS-21365, NTSC-U) untuk Nintendo Switch: rekom
 Keluar: tahan + dan - selama 1 detik. Log: `/switch/KOF-Switch/KOF-Switch.log`.
 
 ## Tombol
-B/A/Y/X = silang/bulat/kotak/segitiga menurut letak. **R3 = jurus bintang 3, L3 = jurus bintang 2.**
+Analog kiri atau tombol arah = gerak. B/A/Y/X = silang/bulat/kotak/segitiga menurut letak. **R3 = jurus bintang 3, L3 = jurus bintang 2.**
 
 ## config.ini (dibuat otomatis di /switch/KOF-Switch/)
 | Kunci | Bawaan | Arti |

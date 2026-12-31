@@ -1,6 +1,7 @@
 // Host Nintendo Switch: libnx (tombol, suara, thread) + MesaBO2-Switch (NVK/Vulkan) untuk layar.
 // Keluar: tahan + dan - selama 1 detik. Log: sdmc:/switch/KOF-Switch/KOF-Switch.log
 #include "raylib.h"
+#include "analog.h"
 #include "gsvk.h"
 #include "profil_kof.h"
 #include "ps2_runtime.h"
@@ -24,6 +25,7 @@
 
 namespace {
 PadState g_pad;
+std::atomic<unsigned> g_arah{0};       // analog kiri sebagai arah (analog.h)
 bool g_ready = false, g_exit = false;
 u64 g_hold = 0;
 
@@ -171,6 +173,10 @@ int GetScreenHeight() { return 720; }
 void BeginDrawing()
 {
     padUpdate(&g_pad);
+    static bool aktif = false; const HidAnalogStickState st = padGetStickPos(&g_pad, 0);
+    const unsigned arah = arah8(st.x / float(JOYSTICK_MAX), st.y / float(JOYSTICK_MAX), aktif);
+    const bool silang = padGetButtons(&g_pad) & (HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right);
+    g_arah.store(silang ? 0u : arah, std::memory_order_relaxed);         // tombol arah menang atas analog
     const u64 k = padGetButtons(&g_pad), both = HidNpadButton_Plus | HidNpadButton_Minus;
     if ((k & both) != both) g_hold = 0;
     else if (!g_hold) g_hold = armGetSystemTick();
@@ -200,12 +206,12 @@ bool IsGamepadAvailable(int pad) { return pad == 0; }
 bool IsGamepadButtonDown(int pad, int b)
 {
     if (pad) return false;
-    u64 m = 0;
+    u64 m = 0; unsigned a = 0;
     switch (b) {   // menurut letak tombol: B Switch = silang PS2
-    case GAMEPAD_BUTTON_LEFT_FACE_UP: m = HidNpadButton_Up; break;
-    case GAMEPAD_BUTTON_LEFT_FACE_RIGHT: m = HidNpadButton_Right; break;
-    case GAMEPAD_BUTTON_LEFT_FACE_DOWN: m = HidNpadButton_Down; break;
-    case GAMEPAD_BUTTON_LEFT_FACE_LEFT: m = HidNpadButton_Left; break;
+    case GAMEPAD_BUTTON_LEFT_FACE_UP: m = HidNpadButton_Up; a = ARAH_ATAS; break;
+    case GAMEPAD_BUTTON_LEFT_FACE_RIGHT: m = HidNpadButton_Right; a = ARAH_KANAN; break;
+    case GAMEPAD_BUTTON_LEFT_FACE_DOWN: m = HidNpadButton_Down; a = ARAH_BAWAH; break;
+    case GAMEPAD_BUTTON_LEFT_FACE_LEFT: m = HidNpadButton_Left; a = ARAH_KIRI; break;
     case GAMEPAD_BUTTON_RIGHT_FACE_UP: m = HidNpadButton_X; break;
     case GAMEPAD_BUTTON_RIGHT_FACE_RIGHT: m = HidNpadButton_A; break;
     case GAMEPAD_BUTTON_RIGHT_FACE_DOWN: m = HidNpadButton_B; break;
@@ -220,7 +226,7 @@ bool IsGamepadButtonDown(int pad, int b)
     case GAMEPAD_BUTTON_RIGHT_THUMB: m = HidNpadButton_StickR; break;
     default: break;
     }
-    return (padGetButtons(&g_pad) & m) != 0;
+    return (padGetButtons(&g_pad) & m) != 0 || (g_arah.load(std::memory_order_relaxed) & a) != 0;
 }
 float GetGamepadAxisMovement(int pad, int axis)
 {
