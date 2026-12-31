@@ -1,10 +1,8 @@
 # Bangun KOF-Switch.nro. Hasil: artefak KOF-Switch (.nro + .map.gz dari kompilasi yang sama).
 name: NRO
+# Dijalankan manual oleh pemilik: Actions > NRO > Run workflow.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths-ignore: ['**.md']
 permissions:
   contents: read
 concurrency:
