@@ -20,6 +20,7 @@ struct Profil final : GsvkProfil {
         if (x1 - x0 >= 636) return Letak::Utuh;
         const float yc = (y0 + y1) * .5f, h = y1 - y0; const Letak sisi = x0 + x1 < 640 ? Letak::Kiri : Letak::Kanan;
         if (y0 > -1 && y1 < 65) return h > 15 && h < 17 && y0 > 4 && y0 < 6 ? sisi : Letak::Regang;                  // tulisan nama tidak ikut sabuk
+        if (y0 > 36 && y0 < 40 && h > 31 && h < 33 && (x1 < 106 || x0 > 534)) return sisi;                           // koin ronde; tidak boleh menimpa tulisan WINS di sebelahnya
         if (yc > 423 && yc < 426 && x0 < 1 && x1 > 90 && x1 < 100) m_tanpaHud = 0;                                   // ujung kiri bingkai meteran tenaga
         if (yc > 423 && yc < 426) return sisi;                                                                       // bingkai, angka, kilau tenaga
         if (y0 > 421 && y1 < 439) return sisi;                                                                       // isi meteran tenaga
