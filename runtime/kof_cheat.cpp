@@ -38,10 +38,14 @@ const char kBawaan[] =
     "[tampilan]\n"
     "; penghitung FPS di kiri atas\n"
     "fps = true\n"
-    "; layar lebar 16:9 saat bertarung (model tidak ditarik)\n"
+    "; layar lebar 16:9 di semua layar (model, tulisan, dan ikon tidak ditarik)\n"
     "widescreen = true\n"
     "; perekam kinerja otomatis: KOF-Switch.profil\n"
-    "rekam = true\n";
+    "rekam = true\n"
+    "\n"
+    "[suara]\n"
+    "; suara karakter selalu bahasa Jepang, apa pun pilihan VOICESTYLE di menu. false = ikut menu\n"
+    "suara_jepang = true\n";
 
 Atur baca()
 {
@@ -72,6 +76,7 @@ Atur baca()
         else if (n == "fps") a.fps = nyala;
         else if (n == "widescreen") a.lebar = nyala;
         else if (n == "rekam") a.rekam = nyala;
+        else if (n == "suara_jepang") a.suaraJepang = nyala;
         else if (n == "l3_chae_selalu_serang") a.chae = nyala;
     }
     if (f) std::fclose(f);
@@ -209,6 +214,12 @@ void kofCheat(uint8_t *m, uint64_t vsync)
 {
     const Atur &a = atur();
     if (a.buka && vsync % 30 == 0) bukaSemua(m);
+    if (a.suaraJepang) {
+        // Nama "voice_u.afs" di data game diganti voice_j.afs sebelum berkas dibuka (susunan 2070 isinya sama), lalu
+        // VOICESTYLE di Sound Options (0 = Jepang, 1 = Inggris) ditahan supaya menu menampilkan pilihan yang benar.
+        if (!std::memcmp(m + 0x77B168, "voice_u.afs", 11)) m[0x77B16E] = 'j';
+        if (vsync > 600) m[0x785EFF] = 0;
+    }
     for (uint32_t i = 0; i < 2; ++i) {
         Minta &t = g_minta[i];
         if (t.sisa) --t.sisa;

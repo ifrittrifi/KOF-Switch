@@ -26,15 +26,15 @@ struct GsvkProfil {
     virtual const char *nama() const { return "umum"; }
     // Ubah keadaan gambar sebelum dipakai; false = lewati primitif dengan keadaan ini.
     virtual bool keadaan(GSDrawState &) { return true; }
-    // Widescreen: true = gambar vsync ini mengisi layar 16:9 (game sudah melebarkan sudut pandang 3D-nya sendiri).
+    // Widescreen: true = gambar frame berikutnya mengisi layar 16:9, bukan 4:3.
     virtual bool lebar(uint64_t) { return false; }
-    // Selama lebar: gambar 2D bertekstur di bidang terdepan (HUD) dirapatkan ke tengah supaya tidak ikut melebar.
-    virtual bool rapatkan2d() { return true; }
-    // Letak satu primitif 2D pada layar 16:9 (kotak dalam koordinat 640 x 448). Skala mendatar selalu 1:1 terhadap tegak;
-    // hanya Regang yang memanjangkan bagian polos di antara sabuk().first dan sabuk().second (dicerminkan di sisi kanan).
-    enum class Letak { Tengah, Kiri, Kanan, Regang, Utuh };
-    virtual Letak letak2d(float x0, float, float x1, float) { return x1 - x0 < 636 ? Letak::Tengah : Letak::Utuh; }
-    virtual std::pair<float, float> sabuk() { return {0.f, 320.f}; }
+    // Tata letak satu primitif pada layar 16:9. Bidang gambar tetap 640 satuan, tetapi tampil 4/3 kali lebih lebar, jadi bentuk
+    // hanya tetap benar bila skala mendatarnya 0,75. Hasilnya daftar potongan: bagian a..b dari primitif dipindah ke A..B
+    // (A > B = dicerminkan); primitif dipotong pada batasnya, dan satu bagian boleh dipakai beberapa kali untuk menyambung latar.
+    // n = 0: gambar apa adanya (adegan 3D yang sudut pandangnya sudah dilebarkan game, efek layar penuh).
+    struct Potong { float a, b, A, B; };
+    struct Bidang { float x0, y0, x1, y1, z; bool depan, tekstur, dariLayar, sprite; };    // z mentah GS; depan: di bidang Z terdepan (2D)
+    virtual const Potong *susun(const Bidang &, int &n) { n = 0; return nullptr; }
 };
 struct GsvkAturan {
     int skala = 2;                         // kelipatan resolusi; tidak pernah diturunkan sendiri

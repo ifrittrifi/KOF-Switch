@@ -169,7 +169,7 @@ private:
     uint64_t m_terbit = 0;
     bool m_adaStrip = false;                          // thread grafis: segitiga strip terakhir sudah dikirim utuh
     GSVertex m_tiga[3]{};                             // thread GS: tiga titik strip terakhir
-    bool m_lebar = false, m_rapat = false; static constexpr double m_zDepan = 65534;          // Z16 maksimum: bidang gambar 2D
+    bool m_lebar = false; const GsvkProfil::Potong *m_petaAkhir = nullptr; static constexpr double m_zDepan = 65534;          // Z16 maksimum: bidang gambar 2D
     void sebar() { if (m_siap == m_terbit) return; m_terbit = m_siap; m_tulis.store(m_siap, std::memory_order_seq_cst); if (m_tidur.load(std::memory_order_seq_cst)) bangun(); }
     void terbit() { if (m_siap - m_terbit >= (64u << 10)) sebar(); }
     void tuntas()
@@ -602,7 +602,6 @@ private:
         if (m_siapkan) siapkan();
         if (m_lewat) return;
         ++H.prim;
-        GSVertex w[3];
 #ifdef GSVK_UJI_LAMBAT
         static const char *hd = std::getenv("GSVK_HUD");
         if (hd && uint64_t(std::atoll(hd)) == H.frame && m_st.context.frame.fbw == 10 && v[0].z >= m_zDepan) {
@@ -611,41 +610,48 @@ private:
             std::fprintf(stderr, "\n");
         }
 #endif
-        if (m_rapat && m_st.context.frame.fbw == 10 && n <= 3 && v[0].z >= m_zDepan && v[n - 1].z >= m_zDepan) {
+        if (m_lebar && m_st.context.frame.fbw == 10) {
             float a = v[0].x, b = a, c = v[0].y, d = c; for (int i = 1; i < n; ++i) { a = std::min(a, v[i].x); b = std::max(b, v[i].x); c = std::min(c, v[i].y); d = std::max(d, v[i].y); }
-            const GsvkProfil::Letak l = m_r.profil->letak2d(a - m_ox, c - m_oy, b - m_ox, d - m_oy);
-            if (l == GsvkProfil::Letak::Regang) return regang(v, n, t);
-            if (l != GsvkProfil::Letak::Utuh) {
-                const float g = l == GsvkProfil::Letak::Kiri ? 0.f : l == GsvkProfil::Letak::Kanan ? 160.f : 80.f;
-                for (int i = 0; i < n; ++i) { w[i] = v[i]; w[i].x = m_ox + g + (v[i].x - m_ox) * 0.75f; } v = w;
-            }
+            int np = 0; const GsvkProfil::Potong *p = m_r.profil->susun({a - m_ox, c - m_oy, b - m_ox, d - m_oy, float(v[0].z), v[0].z >= m_zDepan && v[n - 1].z >= m_zDepan, m_k.p.tme != 0, m_k.p.rt != 0, t == GS_PRIM_SPRITE}, np);
+            if (np) return susun(v, n, t, sambung, p, np, a - m_ox, b - m_ox);
+            if (m_petaAkhir) { m_petaAkhir = nullptr; sambung = false; }
         }
         bentuk(v, n, t, sambung);
     }
-    // Potong pada batas sabuk lalu geser tiap potongan: ujung menempel ke tepi layar, tengah tetap, sabuk memanjang.
-    void regang(const GSVertex *v, int n, GSPrimType t)
+    // Potong primitif pada batas tiap potongan lalu pindahkan. Strip hanya disambung bila segitiga sebelumnya memakai pemetaan yang sama.
+    void susun(const GSVertex *v, int n, GSPrimType t, bool sambung, const GsvkProfil::Potong *p, int np, float x0, float x1)
     {
-        const std::pair<float, float> k = m_r.profil->sabuk(); const float A = k.first, B = k.second, batas[7] = {-1e6f, A, B, 640 - B, 640 - A, 1e6f, 0};
-        const auto petakan = [&](float x) {
-            const bool kanan = x > 320; if (kanan) x = 640 - x;
-            const float y = x <= A ? x * .75f : x >= B ? x * .75f + 80 : A * .75f + (x - A) * ((B - A) * .75f + 80) / (B - A);
-            return kanan ? 640 - y : y;
-        };
-        if (n < 3) { GSVertex w[2] = {v[0], v[n - 1]}; for (GSVertex &e : w) e.x = m_ox + petakan(e.x - m_ox); return bentuk(w, n, t, false); }
+        const auto kena = [&](const GsvkProfil::Potong &q) { return x1 > q.a && x0 < q.b; };
+        const auto petakan = [&](const GsvkProfil::Potong &q, GSVertex &e) { e.x = m_ox + q.A + (e.x - m_ox - q.a) * ((q.B - q.A) / (q.b - q.a)); };
+        int k = 0, satu = -1; for (int i = 0; i < np; ++i) if (kena(p[i])) { ++k; satu = i; }
+        const bool garisTitik = n < 3 && t != GS_PRIM_SPRITE;
+        if (k == 1 && (garisTitik || (x0 >= p[satu].a && x1 <= p[satu].b))) {
+            GSVertex w[3]; for (int i = 0; i < n; ++i) { w[i] = v[i]; petakan(p[satu], w[i]); }
+            if (m_petaAkhir != p + satu) { m_petaAkhir = p + satu; sambung = false; } return bentuk(w, n, t, sambung);
+        }
+        static const GsvkProfil::Potong terpotong{}; m_petaAkhir = &terpotong;
+        if (garisTitik) { for (int i = 0; i < np; ++i) if (kena(p[i]) || (x0 == x1 && x0 >= p[i].a && x0 <= p[i].b)) { GSVertex w[2] = {v[0], v[n - 1]}; for (GSVertex &e : w) petakan(p[i], e); return bentuk(w, n, t, false); } return; }
         const auto antara = [](const GSVertex &a, const GSVertex &b, float x) {
             const float f = (x - a.x) / (b.x - a.x); GSVertex r = a; const auto c = [f](auto p, auto q) { return float(p) + (float(q) - float(p)) * f; };
             r.x = x; r.y = c(a.y, b.y); r.s = c(a.s, b.s); r.t = c(a.t, b.t); r.q = c(a.q, b.q); r.u = decltype(r.u)(c(a.u, b.u)); r.v = decltype(r.v)(c(a.v, b.v));
             r.r = uint8_t(c(a.r, b.r) + .5f); r.g = uint8_t(c(a.g, b.g) + .5f); r.b = uint8_t(c(a.b, b.b) + .5f); r.a = uint8_t(c(a.a, b.a) + .5f); return r;
         };
-        for (int z = 0; z < 5; ++z) {
-            GSVertex p[2][8]; int np = 3, s = 0; for (int i = 0; i < 3; ++i) p[0][i] = v[i];
-            for (int sisi = 0; sisi < 2 && np; ++sisi) {
-                const float x = m_ox + batas[z + sisi]; const auto dalam = [&](const GSVertex &e) { return sisi ? e.x <= x : e.x >= x; };
-                int m = 0; for (int i = 0; i < np; ++i) { const GSVertex &a = p[s][i], &b = p[s][(i + 1) % np]; if (dalam(a)) p[s ^ 1][m++] = a; if (dalam(a) != dalam(b)) p[s ^ 1][m++] = antara(a, b, x); }
-                np = m; s ^= 1;
+        for (int z = 0; z < np; ++z) {
+            if (!kena(p[z])) continue;
+            const float kiri = m_ox + p[z].a, kanan = m_ox + p[z].b;
+            if (t == GS_PRIM_SPRITE) {                                             // mendatar dan tegak terpisah: hanya x dan s/u yang dipotong
+                GSVertex w[2] = {v[0], v[1]};
+                for (int i = 0; i < 2; ++i) if (w[i].x < kiri || w[i].x > kanan) { const GSVertex e = antara(v[0], v[1], w[i].x < kiri ? kiri : kanan); w[i].x = e.x; w[i].s = e.s; w[i].u = e.u; }
+                for (GSVertex &e : w) petakan(p[z], e); bentuk(w, 2, t, false); continue;
             }
-            for (int i = 0; i < np; ++i) p[s][i].x = m_ox + petakan(p[s][i].x - m_ox);
-            for (int i = 2; i < np; ++i) { const GSVertex w[3] = {p[s][0], p[s][i - 1], p[s][i]}; bentuk(w, 3, GS_PRIM_TRIANGLE, false); }
+            GSVertex g[2][8]; int m = 3, s = 0; for (int i = 0; i < 3; ++i) g[0][i] = v[i];
+            for (int sisi = 0; sisi < 2 && m; ++sisi) {
+                const float x = sisi ? kanan : kiri; const auto dalam = [&](const GSVertex &e) { return sisi ? e.x <= x : e.x >= x; };
+                int j = 0; for (int i = 0; i < m; ++i) { const GSVertex &a = g[s][i], &b = g[s][(i + 1) % m]; if (dalam(a)) g[s ^ 1][j++] = a; if (dalam(a) != dalam(b)) g[s ^ 1][j++] = antara(a, b, x); }
+                m = j; s ^= 1;
+            }
+            for (int i = 0; i < m; ++i) petakan(p[z], g[s][i]);
+            for (int i = 2; i < m; ++i) { const GSVertex w[3] = {g[s][0], g[s][i - 1], g[s][i]}; bentuk(w, 3, GS_PRIM_TRIANGLE, false); }
         }
     }
     void bentuk(const GSVertex *v, int n, GSPrimType t, bool sambung)
@@ -870,7 +876,7 @@ private:
     }
     void tampil(const GSPresentationRequest &q, bool lewat)
     {
-        ++H.frame; m_lebar = m_r.profil && m_r.profil->lebar(q.vsyncTick); m_rapat = m_lebar && m_r.profil->rapatkan2d();
+        ++H.frame; m_lebar = m_r.profil && m_r.profil->lebar(q.vsyncTick);
         if (lewat) { tembak(); return; }
         static const int lapor = std::getenv("GSVK_LAPOR") ? std::atoi(std::getenv("GSVK_LAPOR")) : 0; static int ke = 0; if (lapor && ++ke % lapor == 0) { H.frame = lapor; laporan(); H = GsvkHitung{}; H.frame = 1; }
         const bool a = q.pmode & 1, b = q.pmode & 2; uint64_t df = a ? q.dispfb1 : q.dispfb2, ds = a ? q.display1 : q.display2; uint32_t fbw = df >> 9 & 63; Target *t = nullptr; int w = 640, h = 448, ox = 0, oy = 0;

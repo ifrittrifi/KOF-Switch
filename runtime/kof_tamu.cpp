@@ -9,16 +9,23 @@
 #include <atomic>
 extern std::atomic<uint64_t> g_kofVsync;
 std::atomic<uint64_t> g_kofLebarVsync{0};
+std::atomic<bool> g_kofLayarLebar{false}, g_kofAdegan{false};      // adegan: latar 3D tanpa petarung (pembuka Story) dengan kamera yang sudah dilebarkan
 
 // Awal RwCameraSetViewWindow (0x13B2F0), a1 -> {x, y}. Selama pertandingan sudut pandang 4:3 dilebarkan menjadi 16:9;
 // tinggi pandang tetap, jadi model tidak berubah bentuk dan penyaringan objek di tepi ikut melebar.
 void kofKaitKamera(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
 {
     if (!kofOpsi().lebar) return;
-    if (!kofBaca<uint32_t>(rdram, 0x817D80) || !kofBaca<uint32_t>(rdram, 0x817F40)) return;     // kedua petarung ada
+    bool petarung = kofBaca<uint32_t>(rdram, 0x817D80) && kofBaca<uint32_t>(rdram, 0x817F40), adegan = false;
+    if (GPR_U32(ctx, 31) == 0x1E5E28) {
+        // Kamera baru dibuat. Pembuatnya terbaca dari alamat balik di tumpukan: 0x4C0000-0x4EFFFF = layar pertandingan dan Story, selain itu menu.
+        const uint32_t sp = GPR_U32(ctx, 29);
+        for (int i = 0; i < 96 && !adegan; ++i) { const uint32_t w = kofBaca<uint32_t>(rdram, sp + i * 4); adegan = w >= 0x4C0000 && w < 0x4F0000 && !(w & 3) && kofBaca<uint32_t>(rdram, w - 8) >> 26 == 3; }
+        g_kofAdegan.store(adegan, std::memory_order_relaxed); if (!adegan) return;
+    } else if (!petarung) return;
     const uint32_t a = GPR_U32(ctx, 5); const float x = kofBaca<float>(rdram, a), y = kofBaca<float>(rdram, a + 4);
     if (!(y > 0) || x / y < 1.32f || x / y > 1.35f) return;
-    kofTulis<float>(rdram, a, x * (4.0f / 3.0f)); g_kofLebarVsync.store(g_kofVsync.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    kofTulis<float>(rdram, a, x * (4.0f / 3.0f)); if (petarung) g_kofLebarVsync.store(g_kofVsync.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 }
 #ifndef SWITCH
 void kofAwas(uint8_t *ram, uint64_t vsync);
@@ -27,6 +34,7 @@ bool kofTiapVblank(uint8_t *ram, uint64_t vsync)
 {
     // Saat kilatan super kamera tidak diperbarui puluhan frame, jadi profil gsvk juga melihat HUD.
     uint32_t p1, p2; std::memcpy(&p1, ram + 0x817D80, 4); std::memcpy(&p2, ram + 0x817F40, 4);
+    g_kofLayarLebar.store(kofOpsi().lebar, std::memory_order_relaxed);
     if (!p1 || !p2) g_kofLebarVsync.store(0, std::memory_order_relaxed);
 #ifndef SWITCH
     kofAwas(ram, vsync);
