@@ -18,7 +18,10 @@ DS=re.compile(r'[ ]+ctx->pc = 0x[0-9A-Fa-f]+u;\n[ ]+ctx->in_delay_slot = true;\n
 # pc sebelum label / komentar instruksi berikutnya, dan pc sebelum goto lokal: tidak ada pembacanya
 PL=re.compile(r'\n    ctx->pc = 0x[0-9A-Fa-f]+u;(?=\n(?:    // 0x|label_))')
 PG=re.compile(r'\n[ ]+ctx->pc = 0x[0-9A-Fa-f]+u;(?=\n[ ]+goto label_)')
-n=dict(ds=0,langsung=0,lompat=0,reg=0,lompat_reg=0,pc=0,hilang=0)
+# pc sebelum percabangan lokal atau operasi VU0 satu baris: tidak ada pembacanya bila bloknya tidak memanggil runtime
+PB=re.compile(r'    ctx->pc = 0x[0-9A-Fa-f]+u;\n(?=(    \{\n        const bool branch_taken(?:[^\n]*\n)+?    \}\n))')
+PV=re.compile(r'    ctx->pc = 0x[0-9A-Fa-f]+u;\n(?=(    \{ __m128[^\n]*\n))')
+n=dict(ds=0,cabang=0,langsung=0,lompat=0,reg=0,lompat_reg=0,pc=0,hilang=0)
 def call(m):
     f=fn.get(int(m[1],16))
     if not f:n['hilang']+=1;return m[0]
@@ -33,6 +36,9 @@ def pc(m):
     s=m[2]
     if 'runtime' in s or 'return' in s or 'goto' in s or 'ctx->pc' in s or 'cop0' in s:return m[0]
     n['pc']+=1;return m[1]
+def pb(m):
+    if 'runtime->' in m[1] or 'ctx->pc =' in m[1] and 'kofCek' not in m[1] or 'ctx->pc !' in m[1]:return m[0]
+    n['cabang']+=1;return ''
 def ds(m):
     if 'runtime' in m[1]:return m[0]
     n['ds']+=1;return m[1]
@@ -43,7 +49,7 @@ for f in sorted(os.listdir(src)):
     s=open(f'{src}/{f}').read()
     if f.endswith('.cpp') and f!='register_functions.cpp':
         s=CALL.sub(call,s);s=JUMP.sub(jump,s);s=ICALL.sub(icall,s);s=IJUMP.sub(ijump,s);
-        if 'if (ctx->pc == 0x' not in s:s=DS.sub(ds,s);s=PC.sub(pc,s);s=PG.sub('',s);s=PL.sub('',s)
+        if 'if (ctx->pc == 0x' not in s:s=DS.sub(ds,s);s=PC.sub(pc,s);s=PG.sub('',s);s=PL.sub('',s);s=PB.sub(pb,s);s=PV.sub(pb,s)
         s=s.replace('runtime->eeCheckpointDue()','kofCek(runtime, 32)')
         # memori game tidak pernah tumpang tindih dengan register: biarkan compiler menahan register
         s=re.sub(r'(?m)^(void \w+\(uint8_t\s*\*\s*rdram, R5900Context\s*\*)\s*ctx,',r'\1 __restrict ctx,',s)

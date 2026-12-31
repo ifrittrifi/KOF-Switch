@@ -399,7 +399,7 @@ index 3f00d01..34dae17 100644
 +    virtual void Tampil(const GSPresentationRequest &) {}
  };
 diff --git a/ps2xRuntime/include/runtime/gs/gs_frontend.h b/ps2xRuntime/include/runtime/gs/gs_frontend.h
-index 4c3f641..9f0438a 100644
+index 4c3f641..402d582 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_frontend.h
 +++ b/ps2xRuntime/include/runtime/gs/gs_frontend.h
 @@ -107,6 +107,7 @@ public:
@@ -420,7 +420,15 @@ index 4c3f641..9f0438a 100644
      bool copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
                                            uint32_t &outWidth,
                                            uint32_t &outHeight,
-@@ -215,6 +219,9 @@ private:
+@@ -159,6 +163,7 @@ private:
+                                    const uint8_t *data,
+                                    uint32_t sizeBytes);
+     void vertexKick(bool drawing);
++    void kickInti(bool drawing);
+ 
+     void recordDebugEventUnlocked(GSDebugHistoryEntry entry);
+     GSDebugHistoryEntry makeDebugEventUnlocked(GSDebugEventKind kind) const;
+@@ -215,6 +220,9 @@ private:
      GSVertex m_vtxQueue[kMaxVerts];
      int m_vtxCount = 0;
      int m_vtxIndex = 0;
@@ -931,7 +939,7 @@ index 010bda4..ef8ca49 100644
      {
          SubmitNow(batch);
 diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
-index 9281d5f..b4f819f 100644
+index 9281d5f..8317917 100644
 --- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 @@ -524,6 +524,12 @@ GSPresentationRequest GS::buildPresentationRequestUnlocked() const
@@ -947,7 +955,171 @@ index 9281d5f..b4f819f 100644
  void GS::latchHostPresentationFrame()
  {
      GSPresentationRequest request{};
-@@ -731,7 +737,8 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+@@ -638,6 +644,125 @@ bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
+     return true;
+ }
+ 
++inline __attribute__((always_inline)) void GS::kickInti(bool drawing)
++{
++    m_noTitik[m_vtxCount % kMaxVerts] = ++m_noKini;
++    ++m_vtxCount;
++    ++m_vtxIndex;
++
++    PS2_IF_AGRESSIVE_LOGS({
++        const uint32_t debugIndex = s_debugGsVertexKickCount.fetch_add(1, std::memory_order_relaxed);
++        if (debugIndex < 96u)
++        {
++            RUNTIME_LOG("[gs:kick] idx=" << debugIndex
++                                         << " drawing=" << static_cast<uint32_t>(drawing ? 1u : 0u)
++                                         << " prim=" << static_cast<uint32_t>(m_prim.type)
++                                         << " vtxCount=" << m_vtxCount
++                                         << std::endl);
++        }
++    });
++
++    int needed = 0;
++    switch (m_prim.type)
++    {
++    case GS_PRIM_POINT:
++        needed = 1;
++        break;
++    case GS_PRIM_LINE:
++        needed = 2;
++        break;
++    case GS_PRIM_LINESTRIP:
++        needed = 2;
++        break;
++    case GS_PRIM_TRIANGLE:
++        needed = 3;
++        break;
++    case GS_PRIM_TRISTRIP:
++        needed = 3;
++        break;
++    case GS_PRIM_TRIFAN:
++        needed = 3;
++        break;
++    case GS_PRIM_SPRITE:
++        needed = 2;
++        break;
++    default:
++        return;
++    }
++
++    if (m_vtxCount < needed)
++        return;
++
++    if (drawing && m_backend && m_hemat)
++    {
++        if (m_keadaanBerubah)
++        {
++            m_backend->Keadaan(buildDrawBatch(0).state);
++            m_keadaanBerubah = false;
++        }
++        const bool strip = m_prim.type == GS_PRIM_TRISTRIP;
++        m_backend->Prim(m_vtxQueue, needed, m_prim.type, strip && m_noTitik[0] == m_noAkhir[0] && m_noTitik[1] == m_noAkhir[1]);
++        if (strip)
++        {
++            m_noAkhir[0] = m_noTitik[1];
++            m_noAkhir[1] = m_noTitik[2];
++        }
++    }
++    else if (drawing && m_backend)
++    {
++        GSPrimitiveBatch batch = buildDrawBatch(needed);
++        updatePreferredDisplaySourceForDraw(batch);
++        m_backend->Submit(batch);
++        recordDrawDebugEventUnlocked(needed);
++    }
++
++    switch (m_prim.type)
++    {
++    case GS_PRIM_LINE:
++    case GS_PRIM_TRIANGLE:
++    case GS_PRIM_SPRITE:
++    case GS_PRIM_POINT:
++        m_vtxCount = 0;
++        break;
++    case GS_PRIM_LINESTRIP:
++        m_vtxQueue[0] = m_vtxQueue[1];
++        m_vtxCount = 1;
++        break;
++    case GS_PRIM_TRISTRIP:
++        m_vtxQueue[0] = m_vtxQueue[1];
++        m_vtxQueue[1] = m_vtxQueue[2];
++        m_noTitik[0] = m_noTitik[1];
++        m_noTitik[1] = m_noTitik[2];
++        m_vtxCount = 2;
++        break;
++    case GS_PRIM_TRIFAN:
++        m_vtxQueue[1] = m_vtxQueue[2];
++        m_vtxCount = 2;
++        break;
++    default:
++        m_vtxCount = 0;
++        break;
++    }
++}
++
++// Tag PACKED {ST, RGBAQ, XYZF2/XYZ2}: hampir semua geometri 3D. Sama dengan writeRegisterPacked, tanpa pilihan per register.
++template <bool Kabut>
++static inline __attribute__((always_inline)) void isiTitik(GSVertex &t, const uint8_t *p, float &cs, float &ct, float &cq, uint8_t *w, bool &gambar)
++{
++    float st[3];
++    std::memcpy(st, p, 12);
++    cs = st[0]; ct = st[1]; cq = st[2] == 0.0f ? 1.0f : st[2];
++    w[0] = p[16]; w[1] = p[20]; w[2] = p[24]; w[3] = p[28];
++    uint64_t lo, hi;
++    std::memcpy(&lo, p + 32, 8);
++    std::memcpy(&hi, p + 40, 8);
++    t.x = static_cast<float>(static_cast<uint16_t>(lo)) / 16.0f;
++    t.y = static_cast<float>(static_cast<uint16_t>(lo >> 32)) / 16.0f;
++    t.z = Kabut ? static_cast<float>(static_cast<uint32_t>((hi >> 4) & 0xFFFFFF)) : static_cast<float>(static_cast<uint32_t>(hi));
++    if (Kabut) t.fog = static_cast<uint8_t>(hi >> 36);
++    gambar = ((hi >> 47) & 1u) == 0u;
++}
++
+ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+ {
+     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+@@ -695,7 +820,36 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+         for (uint32_t i = 0; i < nreg; ++i)
+             regs[i] = static_cast<uint8_t>((tagHi >> (i * 4)) & 0xF);
+ 
+-        if (flg == GIF_FMT_PACKED)
++        if (flg == GIF_FMT_PACKED && nreg == 3u && regs[0] == 0x02u && regs[1] == 0x01u && (regs[2] == 0x04u || regs[2] == 0x05u) && m_hemat)
++        {
++            const bool kabut = regs[2] == 0x04u;
++            const uint32_t ada = std::min<uint32_t>(nloop, (sizeBytes - offset) / 48u);
++            const uint8_t *p = data + offset;
++            float cs = m_curS, ct = m_curT, cq = m_curQ;
++            uint8_t w[4] = {m_curR, m_curG, m_curB, m_curA};
++            for (uint32_t k = 0; k < ada; ++k, p += 48)
++            {
++                GSVertex &t = m_vtxQueue[m_vtxCount % kMaxVerts];
++                bool gambar;
++                if (kabut)
++                    isiTitik<true>(t, p, cs, ct, cq, w, gambar);
++                else
++                {
++                    isiTitik<false>(t, p, cs, ct, cq, w, gambar);
++                    t.fog = m_curFog;
++                }
++                t.s = cs; t.t = ct; t.q = cq;
++                t.r = w[0]; t.g = w[1]; t.b = w[2]; t.a = w[3];
++                t.u = m_curU; t.v = m_curV;
++                kickInti(gambar);
++            }
++            m_curS = cs; m_curT = ct; m_curQ = cq;
++            m_curR = w[0]; m_curG = w[1]; m_curB = w[2]; m_curA = w[3];
++            offset += ada * 48u;
++            if (ada < nloop)
++                return;
++        }
++        else if (flg == GIF_FMT_PACKED)
+         {
+             for (uint32_t loop = 0; loop < nloop; ++loop)
+             {
+@@ -731,7 +885,8 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
              uint32_t imageBytes = nloop * 16;
              if (offset + imageBytes > sizeBytes)
                  imageBytes = sizeBytes - offset;
@@ -957,7 +1129,7 @@ index 9281d5f..b4f819f 100644
              offset += imageBytes;
          }
      }
-@@ -1068,6 +1075,45 @@ void GS::writeRegister(uint8_t regAddr, uint64_t value)
+@@ -1068,6 +1223,45 @@ void GS::writeRegister(uint8_t regAddr, uint64_t value)
  
  void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
  {
@@ -1003,61 +1175,100 @@ index 9281d5f..b4f819f 100644
      const bool interestingReg =
          regAddr == GS_REG_PRIM ||
          regAddr == GS_REG_RGBAQ ||
-@@ -1527,6 +1573,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
- 
- void GS::vertexKick(bool drawing)
- {
-+    m_noTitik[m_vtxCount % kMaxVerts] = ++m_noKini;
-     ++m_vtxCount;
-     ++m_vtxIndex;
- 
-@@ -1573,7 +1620,22 @@ void GS::vertexKick(bool drawing)
-     if (m_vtxCount < needed)
-         return;
- 
--    if (drawing && m_backend)
-+    if (drawing && m_backend && m_hemat)
-+    {
-+        if (m_keadaanBerubah)
-+        {
-+            m_backend->Keadaan(buildDrawBatch(0).state);
-+            m_keadaanBerubah = false;
-+        }
-+        const bool strip = m_prim.type == GS_PRIM_TRISTRIP;
-+        m_backend->Prim(m_vtxQueue, needed, m_prim.type, strip && m_noTitik[0] == m_noAkhir[0] && m_noTitik[1] == m_noAkhir[1]);
-+        if (strip)
-+        {
-+            m_noAkhir[0] = m_noTitik[1];
-+            m_noAkhir[1] = m_noTitik[2];
-+        }
-+    }
-+    else if (drawing && m_backend)
-     {
-         GSPrimitiveBatch batch = buildDrawBatch(needed);
-         updatePreferredDisplaySourceForDraw(batch);
-@@ -1596,6 +1658,8 @@ void GS::vertexKick(bool drawing)
-     case GS_PRIM_TRISTRIP:
-         m_vtxQueue[0] = m_vtxQueue[1];
-         m_vtxQueue[1] = m_vtxQueue[2];
-+        m_noTitik[0] = m_noTitik[1];
-+        m_noTitik[1] = m_noTitik[2];
-         m_vtxCount = 2;
-         break;
-     case GS_PRIM_TRIFAN:
-@@ -1608,6 +1672,12 @@ void GS::vertexKick(bool drawing)
-     }
+@@ -1525,87 +1719,12 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+     recordRegisterDebugEventUnlocked(regAddr, value);
  }
  
+-void GS::vertexKick(bool drawing)
+-{
+-    ++m_vtxCount;
+-    ++m_vtxIndex;
+-
+-    PS2_IF_AGRESSIVE_LOGS({
+-        const uint32_t debugIndex = s_debugGsVertexKickCount.fetch_add(1, std::memory_order_relaxed);
+-        if (debugIndex < 96u)
+-        {
+-            RUNTIME_LOG("[gs:kick] idx=" << debugIndex
+-                                         << " drawing=" << static_cast<uint32_t>(drawing ? 1u : 0u)
+-                                         << " prim=" << static_cast<uint32_t>(m_prim.type)
+-                                         << " vtxCount=" << m_vtxCount
+-                                         << std::endl);
+-        }
+-    });
+-
+-    int needed = 0;
+-    switch (m_prim.type)
+-    {
+-    case GS_PRIM_POINT:
+-        needed = 1;
+-        break;
+-    case GS_PRIM_LINE:
+-        needed = 2;
+-        break;
+-    case GS_PRIM_LINESTRIP:
+-        needed = 2;
+-        break;
+-    case GS_PRIM_TRIANGLE:
+-        needed = 3;
+-        break;
+-    case GS_PRIM_TRISTRIP:
+-        needed = 3;
+-        break;
+-    case GS_PRIM_TRIFAN:
+-        needed = 3;
+-        break;
+-    case GS_PRIM_SPRITE:
+-        needed = 2;
+-        break;
+-    default:
+-        return;
+-    }
+-
+-    if (m_vtxCount < needed)
+-        return;
++void GS::vertexKick(bool drawing) { kickInti(drawing); }
+ 
+-    if (drawing && m_backend)
+-    {
+-        GSPrimitiveBatch batch = buildDrawBatch(needed);
+-        updatePreferredDisplaySourceForDraw(batch);
+-        m_backend->Submit(batch);
+-        recordDrawDebugEventUnlocked(needed);
+-    }
+-
+-    switch (m_prim.type)
+-    {
+-    case GS_PRIM_LINE:
+-    case GS_PRIM_TRIANGLE:
+-    case GS_PRIM_SPRITE:
+-    case GS_PRIM_POINT:
+-        m_vtxCount = 0;
+-        break;
+-    case GS_PRIM_LINESTRIP:
+-        m_vtxQueue[0] = m_vtxQueue[1];
+-        m_vtxCount = 1;
+-        break;
+-    case GS_PRIM_TRISTRIP:
+-        m_vtxQueue[0] = m_vtxQueue[1];
+-        m_vtxQueue[1] = m_vtxQueue[2];
+-        m_vtxCount = 2;
+-        break;
+-    case GS_PRIM_TRIFAN:
+-        m_vtxQueue[1] = m_vtxQueue[2];
+-        m_vtxCount = 2;
+-        break;
+-    default:
+-        m_vtxCount = 0;
+-        break;
+-    }
 +void GS::isiGambar(const uint8_t *data, uint32_t sizeBytes)
 +{
 +    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
 +    processImageData(data, sizeBytes);
-+}
-+
+ }
+ 
  void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
- {
-     if (m_backend)
-@@ -1659,6 +1729,9 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
+@@ -1659,6 +1778,9 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
      }
  
      m_backend = std::move(backend);

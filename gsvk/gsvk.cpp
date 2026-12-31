@@ -43,7 +43,7 @@ struct Kerja {                                       // semua yang menentukan sa
     uint8_t atst, aref, afail, zmau, amin, amax, adaA, isi;
 };
 
-enum Jenis : uint32_t { J_KEADAAN, J_PRIM, J_CLUT, J_TRX, J_DATA, J_TAMPIL, J_HAPUS, J_TULIS, J_BALIK, J_LOMPAT, J_ISI };
+enum Jenis : uint32_t { J_KEADAAN, J_PRIM, J_CLUT, J_TRX, J_DATA, J_TAMPIL, J_HAPUS, J_TULIS, J_BALIK, J_LOMPAT, J_ISI, J_SAMBUNG };
 struct Kepala { uint32_t jenis, n; };
 
 class Perender final : public GSRasterBackend {
@@ -60,7 +60,10 @@ public:
     void Prim(const GSVertex *v, int n, GSPrimType t, bool sambung) override
     {
         if (m_uji) { GSPrimitiveBatch b; b.state = m_ujiSt; b.vertexCount = uint8_t(n); for (int i = 0; i < n; ++i) b.vertices[i] = v[i]; m_uji->Submit(b); }
-        if (m_lewatKini) return;
+        if (m_lewatKini) { m_adaStrip = false; return; }
+        // Segitiga strip lanjutan: dua titik pertamanya sudah dimiliki thread GS, kirim titik baru saja (56 byte, bukan 160).
+        if (sambung && m_adaStrip) { std::memcpy(pesan(J_SAMBUNG, sizeof(GSVertex)), v + 2, sizeof(GSVertex)); terbit(); return; }
+        m_adaStrip = t == GS_PRIM_TRISTRIP && n == 3;
         uint8_t *p = pesan(J_PRIM, 8 + n * sizeof(GSVertex)); p[0] = uint8_t(n); p[1] = uint8_t(t); p[2] = sambung;
         std::memcpy(p + 8, v, n * sizeof(GSVertex)); terbit();
     }
@@ -164,6 +167,8 @@ private:
     // Perintah diserahkan ke thread GS per 64 KB, bukan per primitif: tiap penyerahan memindahkan baris cache antarinti dan
     // bisa membangunkan thread lewat kernel. Akhir frame dan sinkronisasi selalu menyerahkan semuanya.
     uint64_t m_terbit = 0;
+    bool m_adaStrip = false;                          // thread grafis: segitiga strip terakhir sudah dikirim utuh
+    GSVertex m_tiga[3]{};                             // thread GS: tiga titik strip terakhir
     bool m_lebar = false, m_rapat = false; static constexpr double m_zDepan = 65534;          // Z16 maksimum: bidang gambar 2D
     void sebar() { if (m_siap == m_terbit) return; m_terbit = m_siap; m_tulis.store(m_siap, std::memory_order_seq_cst); if (m_tidur.load(std::memory_order_seq_cst)) bangun(); }
     void terbit() { if (m_siap - m_terbit >= (64u << 10)) sebar(); }
@@ -209,7 +214,8 @@ private:
     {
         switch (j) {
         case J_KEADAAN: std::memcpy(&m_st, p, sizeof m_st); m_siapkan = true; break;
-        case J_PRIM: prim(reinterpret_cast<const GSVertex *>(p + 8), p[0], GSPrimType(p[1]), p[2]); break;
+        case J_PRIM: { const GSVertex *v = reinterpret_cast<const GSVertex *>(p + 8); if (p[0] == 3 && p[1] == GS_PRIM_TRISTRIP) std::memcpy(m_tiga, v, sizeof m_tiga); prim(v, p[0], GSPrimType(p[1]), p[2]); break; }
+        case J_SAMBUNG: m_tiga[0] = m_tiga[1]; m_tiga[1] = m_tiga[2]; std::memcpy(&m_tiga[2], p, sizeof(GSVertex)); prim(m_tiga, 3, GS_PRIM_TRISTRIP, true); break;
         case J_CLUT: { GSTex0Reg t; GSTexClutReg c; std::memcpy(&t, p, sizeof t); std::memcpy(&c, p + sizeof t, sizeof c); unggahSelesai();
             if (!terindeks(t.psm) || t.cld == 0 || t.cld > 5) break;
             uint64_t kc = uint64_t(t.csa) << 8 ^ uint64_t(t.cpsm) << 16 ^ uint64_t(t.csm) << 24 ^ uint64_t(terindeks4(t.psm)) << 25 ^ uint64_t(c.cbw) << 32 ^ uint64_t(c.cou) << 40 ^ uint64_t(c.cov) << 48; bool milikGpu = false;
