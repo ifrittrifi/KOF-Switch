@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""Terjemahkan semua program mikro VU1 di ELF menjadi C++.  Pakai: vu_terjemah.py ELF FOLDER_HASIL"""
+import os,sys,struct
+sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+from vu_ambil import ambil
+BC='xyzw'
+def s11(v):v&=0x7ff;return v-0x800 if v&0x400 else v
+class Ins:pass
+def bawah(l):
+    """-> Ins: jenis, baca vf {reg:lanes}, tulis vf (reg,lanes,lat), baca/tulis vi, kode"""
+    o=Ins();o.k='nop';o.rf={};o.wf=None;o.ri=set();o.wi=None;o.tunda=False;o.lat=1;o.imm=0
+    if l in(0,0x8000033c):return o
+    h=l>>25;ft=l>>16&31;fs=l>>11&31;it=ft&15;is_=fs&15;id_=l>>6&15;d=l>>21&15;im=s11(l)
+    o.d=d;o.ft=ft;o.fs=fs;o.it=it;o.is_=is_;o.id_=id_;o.im=im;o.fsf=l>>21&3;o.ftf=l>>23&3;o.l=l
+    comp=0 if d&8 else 1 if d&4 else 2 if d&2 else 3;o.comp=comp
+    if h==0x00:o.k='lq';o.ri={is_};o.wf=(ft,d,4)
+    elif h==0x01:o.k='sq';o.ri={it};o.rf={fs:d}
+    elif h==0x04:o.k='ilw';o.ri={is_};o.wi=it;o.lat=4
+    elif h==0x05:o.k='isw';o.ri={is_,it}
+    elif h in(8,9):
+        o.k='iaddi';o.imm=(l&0x7ff)|(l>>10&0x7800);o.imm=o.imm if h==8 else -o.imm;o.ri={is_};o.wi=it;o.tunda=True
+    elif h==0x11:o.k='fcset';o.imm=l&0xffffff
+    elif h==0x12:o.k='fcand';o.imm=l&0xffffff;o.wi=1
+    elif h==0x13:o.k='fcor';o.imm=l&0xffffff;o.wi=1
+    elif h==0x10:o.k='fceq';o.imm=l&0xffffff;o.wi=1
+    elif h==0x1c:o.k='fcget';o.wi=it
+    elif h==0x1a:o.k='fmand';o.ri={is_};o.wi=it
+    elif h==0x20:o.k='b'
+    elif h==0x21:o.k='bal';o.wi=it
+    elif h==0x24:o.k='jr';o.ri={is_}
+    elif h==0x25:o.k='jalr';o.ri={is_};o.wi=it
+    elif h in(0x28,0x29):o.k='ib';o.op='==' if h==0x28 else '!=';o.ri={is_,it}
+    elif h in(0x2c,0x2d,0x2e,0x2f):o.k='ibz';o.op={0x2c:'<',0x2d:'>',0x2e:'<=',0x2f:'>='}[h];o.ri={is_}
+    elif h==0x40:
+        f=l&63
+        if f in(0x30,0x31,0x34,0x35):o.k='ialu';o.op={0x30:'+',0x31:'-',0x34:'&',0x35:'|'}[f];o.ri={is_,it};o.wi=id_;o.tunda=True
+        elif f==0x32:
+            o.k='iaddi';v=l>>6&31;o.imm=v-32 if v&16 else v;o.ri={is_};o.wi=it;o.tunda=True
+        elif f>=0x3c:
+            g=(l&3)|(l>>4&0x7c);o.g=g
+            if g==0x30:o.k='move';o.rf={fs:d};o.wf=(ft,d,4)
+            elif g==0x31:o.k='mr32';o.rf={fs:15};o.wf=(ft,d,4)
+            elif g in(0x34,0x36):o.k='lqi' if g==0x34 else 'lqd';o.ri={is_};o.wi=is_;o.wf=(ft,d,4);o.tunda=True
+            elif g in(0x35,0x37):o.k='sqi' if g==0x35 else 'sqd';o.ri={it};o.wi=it;o.rf={fs:d};o.tunda=True
+            elif g==0x38:o.k='div';o.rf={fs:8>>o.fsf};o.rf[ft]=o.rf.get(ft,0)|8>>o.ftf
+            elif g==0x39:o.k='sqrt';o.rf={ft:8>>o.ftf}
+            elif g==0x3a:o.k='rsqrt';o.rf={fs:8>>o.fsf};o.rf[ft]=o.rf.get(ft,0)|8>>o.ftf
+            elif g==0x3b:o.k='waitq'
+            elif g==0x3c:o.k='mtir';o.rf={fs:8>>o.fsf};o.wi=it;o.tunda=True
+            elif g==0x3d:o.k='mfir';o.ri={is_};o.wf=(ft,d,4)
+            elif g==0x3e:o.k='ilwr';o.ri={is_};o.wi=it;o.lat=4
+            elif g==0x3f:o.k='iswr';o.ri={is_,it}
+            elif g==0x64:o.k='mfp';o.wf=(ft,d,4)
+            elif g==0x68:o.k='xtop';o.wi=it
+            elif g==0x69:o.k='xitop';o.wi=it
+            elif g==0x6c:o.k='xgkick';o.ri={is_}
+            elif g in(0x70,0x71,0x72,0x73,0x76,0x77,0x78,0x7a):o.k='efu';o.rf={fs:15 if g==0x76 else 14 if g<0x74 else 8>>o.fsf}
+            elif g==0x7b:o.k='waitp'
+            else:raise ValueError('bawah %08x'%l)
+        else:raise ValueError('bawah %08x'%l)
+    else:raise ValueError('bawah %08x'%l)
+    o.ri.discard(0)
+    if o.wi==0 :o.wi=None if o.k not in('sqi','lqi','sqd','lqd') else None
+    if o.wf and o.wf[0]==0:o.wf=None
+    if o.wf and o.wf[1]==0:o.wf=None
+    return o
+def atas(u):
+    o=Ins();o.k='nop';o.rf={};o.wf=None;o.acc=False;o.racc=False;o.flag=False;o.q=False;o.expr=None
+    f=u&63;ft=u>>16&31;fs=u>>11&31;fd=u>>6&31;d=u>>21&15;o.d=d;o.fs=fs;o.ft=ft
+    S='f%d'%fs;T='f%d'%ft
+    def B(k):return 'bc<%d>(%s)'%(k,T)
+    def fmac(op,rhs,lt):
+        o.k='fmac';o.flag=d!=0;o.rf={fs:d}
+        for r,l in lt.items():o.rf[r]=o.rf.get(r,0)|l
+        o.expr={'add':'%s + %s','sub':'%s - %s','mul':'%s * %s','madd':'acc + %s * %s','msub':'acc - %s * %s'}[op]%(S,rhs)
+        o.racc=op in('madd','msub')
+    if f<0x10:fmac(('add','sub','madd','msub')[f>>2],B(f&3),{ft:8>>(f&3)});o.wf=fd
+    elif f<0x18:o.k='mm';o.rf={fs:d};o.rf[ft]=o.rf.get(ft,0)|8>>(f&3);o.expr='%s(%s, %s)'%('maks' if f<0x14 else 'mini',S,B(f&3));o.wf=fd
+    elif f<0x1c:fmac('mul',B(f&3),{ft:8>>(f&3)});o.wf=fd
+    elif f==0x1c:fmac('mul','v1(q)',{});o.q=True;o.wf=fd
+    elif f in(0x1d,0x1f):o.k='mm';o.rf={fs:d};o.expr='%s(%s, v1(I))'%('maks' if f==0x1d else 'mini',S);o.wf=fd
+    elif f==0x1e:fmac('mul','v1(I)',{});o.wf=fd
+    elif f<0x28:
+        op=('add','madd','add','madd','sub','msub','sub','msub')[f-0x20];q=not f&2
+        fmac(op,'v1(q)' if q else 'v1(I)',{});o.q=q;o.wf=fd
+    elif f in(0x28,0x29,0x2a,0x2c,0x2d):fmac({0x28:'add',0x29:'madd',0x2a:'mul',0x2c:'sub',0x2d:'msub'}[f],T,{ft:d});o.wf=fd
+    elif f in(0x2b,0x2f):o.k='mm';o.rf={fs:d};o.rf[ft]=o.rf.get(ft,0)|d;o.expr='%s(%s, %s)'%('maks' if f==0x2b else 'mini',S,T);o.wf=fd
+    elif f==0x2e:fmac('mul',T,{ft:14});o.rf={fs:14};o.rf[ft]=14;o.expr='acc * V4{1, 1, 1, 0} - opm(%s, %s)'%(S,T);o.racc=True;o.wf=fd
+    elif f>=0x3c:
+        g=(u&3)|(u>>4&0x7c)
+        if g<0x10:fmac(('add','sub','madd','msub')[g>>2],B(g&3),{ft:8>>(g&3)});o.acc=True
+        elif g<0x14:o.k='mm';o.rf={fs:d};o.expr='itof(%s, %s)'%(S,('1.0f','0.0625f','0.000244140625f','0.000030517578125f')[g&3]);o.wf=ft
+        elif g<0x18:o.k='mm';o.rf={fs:d};o.expr='ftoi(%s, %s)'%(S,('1.0f','16.0f','4096.0f','32768.0f')[g&3]);o.wf=ft
+        elif g<0x1c:fmac('mul',B(g&3),{ft:8>>(g&3)});o.acc=True
+        elif g==0x1c:fmac('mul','v1(q)',{});o.q=True;o.acc=True
+        elif g==0x1d:o.k='mm';o.rf={fs:d};o.expr='mutlak(%s)'%S;o.wf=ft
+        elif g==0x1e:fmac('mul','v1(I)',{});o.acc=True
+        elif g==0x1f:o.k='clip';o.rf={fs:14};o.rf[ft]=o.rf.get(ft,0)|1
+        elif 0x20<=g<0x28:
+            op=('add','madd','add','madd','sub','msub','sub','msub')[g-0x20];q=not g&2
+            fmac(op,'v1(q)' if q else 'v1(I)',{});o.q=q;o.acc=True
+        elif g in(0x28,0x29,0x2a,0x2c,0x2d):fmac({0x28:'add',0x29:'madd',0x2a:'mul',0x2c:'sub',0x2d:'msub'}[g],T,{ft:d});o.acc=True
+        elif g==0x2e:fmac('mul',T,{});o.rf={fs:14};o.rf[ft]=14;o.expr='opm(%s, %s)'%(S,T);o.acc=True
+        elif g in(0x2f,0x30):pass
+        else:raise ValueError('atas %08x'%u)
+    else:raise ValueError('atas %08x'%u)
+    if o.acc:o.wf=None
+    if d==0 and o.k!='clip':o.k='nop';o.wf=None;o.acc=False;o.racc=False;o.flag=False;o.rf={};o.q=False
+    return o
+BR={'b','bal','jr','jalr','ib','ibz'}
+def program(idx,A,P,entri):
+    N=len(P);D=[]
+    for l,u in P:
+        I=u>>31
+        D.append((bawah(0) if I else bawah(l),atas(u&0x7ffffff if False else u),I,u>>30&1,l))
+    lead={0}|{e-A for e in entri if A<=e<A+N};succ={}
+    for i,(lo,up,I,E,l) in enumerate(D):
+        if lo.k in BR:
+            lead.add(i+2)
+            if lo.k in('b','bal','ib','ibz'):
+                t=((A+i+1+lo.im)&0x7ff)-A
+                if 0<=t<N:lead.add(t)
+        if E:lead.add(i+2)
+    lead={x for x in lead if 0<=x<N}
+    # susun blok: daftar urutan pasangan + akhir
+    blok=[];urut=sorted(lead)
+    for b in urut:
+        i=b;seq=[];akhir=None
+        while 1:
+            if i>=N:akhir=('keluar',i);break
+            lo,up,I,E,l=D[i]
+            if i!=b and i in lead:akhir=('jatuh',i);break
+            seq.append(i)
+            if lo.k in BR or E:
+                if i+1<N:
+                    seq.append(i+1)
+                    if D[i+1][0].k in BR or D[i+1][3]:raise ValueError('cabang di slot tunda %x'%(A+i))
+                akhir=('cabang' if lo.k in BR else 'selesai',i);break
+            i+=1
+        blok.append((b,seq,akhir))
+    pos={b:k for k,(b,_,_) in enumerate(blok)}
+    def suk(k):
+        b,seq,(j,i)=blok[k]
+        if j=='jatuh':return [pos[i]]
+        if j=='cabang':
+            lo=D[i][0];r=[]
+            if D[i][3]:return []
+            if lo.k in('b','bal','ib','ibz'):
+                t=((A+i+1+lo.im)&0x7ff)-A
+                if t in pos:r.append(pos[t])
+            if lo.k in('ib','ibz') and i+2 in pos:r.append(pos[i+2])
+            return r
+        return []
+    # waktu statis: bahaya VF/VI
+    def jadwal(seq,masuk):
+        siap=dict(masuk);t=0;off=[]
+        for i in seq:
+            lo,up,I,E,l=D[i];r=t
+            for o in(lo,up):
+                for g,ln in o.rf.items():
+                    for c in range(4):
+                        if ln&(8>>c):r=max(r,siap.get((g,c),0))
+            for v in lo.ri:r=max(r,siap.get(('i',v),0))
+            if lo.k in('div','sqrt','rsqrt','waitq'):r=max(r,siap.get('q',0))
+            if lo.k in('efu','waitp'):r=max(r,siap.get('p',0))
+            off.append(r)
+            if lo.wf and not(up.wf==lo.wf[0]):
+                for c in range(4):
+                    if lo.wf[1]&(8>>c):siap[(lo.wf[0],c)]=r+lo.wf[2]
+            if up.wf:
+                for c in range(4):
+                    if up.d&(8>>c):siap[(up.wf,c)]=r+4
+            if lo.wi:siap[('i',lo.wi)]=r+lo.lat
+            if lo.k in('div','sqrt'):siap['q']=r+7
+            if lo.k=='rsqrt':siap['q']=r+13
+            if lo.k=='efu':siap['p']=r+24
+            t=r+1
+        return off,t,{k:v-t for k,v in siap.items() if v>t}
+    M=[{} for _ in blok]
+    for _ in range(12):
+        ubah=False
+        for k in range(len(blok)):
+            off,t,out=jadwal(blok[k][1],M[k])
+            for z in suk(k):
+                for key,v in out.items():
+                    if v>M[z].get(key,0):M[z][key]=v;ubah=True
+        if not ubah:break
+    # pembaca flag yang tidak terselesaikan di dalam blok
+    J=[jadwal(blok[k][1],M[k]) for k in range(len(blok))]
+    def cari(seq,off,n,jenis):
+        for m in range(n-1,-1,-1):
+            lo,up=D[seq[m]][:2]
+            ada=(up.flag if jenis=='mac' else (up.k=='clip' or lo.k=='fcset'))
+            if ada and off[m]+4<=off[n]:return m
+        return None
+    perlu_mac=perlu_clip=False
+    for k,(b,seq,_) in enumerate(blok):
+        for n,i in enumerate(seq):
+            kd=D[i][0].k
+            if kd=='fmand' and cari(seq,J[k][0],n,'mac') is None:perlu_mac=True
+            if kd in('fcand','fcor','fceq','fcget') and cari(seq,J[k][0],n,'clip') is None:perlu_clip=True
+    rf=set();wf=set();ri=set();wi=set();racc=wacc=False
+    for lo,up,I,E,l in D:
+        for o in(lo,up):rf|=set(o.rf)
+        if lo.wf:wf.add(lo.wf[0]);rf.add(lo.wf[0])
+        if up.wf:wf.add(up.wf);rf.add(up.wf)
+        ri|=lo.ri
+        if lo.wi:wi.add(lo.wi);ri.add(lo.wi)
+    wf.discard(0)
+    out=[];w=out.append
+    w('uint32_t vu_g%d(KofVu &s, uint32_t pc)\n{'%idx)
+    w('    uint8_t *const m = s.mem; V4 acc = s.acc; float q = s.q, qn = s.qn, I = s.i, p = s.p, pn = s.pn; int32_t cyc = s.cyc, qr = s.qr, pr = s.pr; uint32_t cw = s.cw, hasil;')
+    w('    const V4 f0{0, 0, 0, 1};'+''.join(' V4 f%d = s.vf[%d];'%(r,r) for r in sorted(rf) if r))
+    w('    const int32_t i0 = 0;'+''.join(' int32_t i%d = s.vi[%d];'%(r,r) for r in sorted(ri) if r))
+    w('ulang:\n    switch (pc) {')
+    for b,_,_ in blok:w('    case 0x%x: goto L%x;'%(A+b,A+b))
+    w('    default: hasil = VU_ASING | pc; goto keluar;\n    }')
+    def lompat(t):
+        t=((A+t)&0x7ff)-A
+        return 'goto L%x;'%(A+t) if t in pos else '{ hasil = VU_ASING | 0x%x; goto keluar; }'%((A+t)&0x7ff)
+    for k,(b,seq,akhir) in enumerate(blok):
+        off,T,_=J[k];w('L%x: {'%(A+b));tunda=None;kick=None
+        # FMAC yang flagnya masih bisa dibaca blok lain
+        def keluarflag(n,jenis):
+            for m in range(n+1,len(seq)):
+                lo,up=D[seq[m]][:2]
+                if (up.flag if jenis=='mac' else (up.k=='clip' or lo.k=='fcset')) and off[m]+4<=T:return False
+            return True
+        dipakai=set()
+        for n,i in enumerate(seq):
+            if D[i][0].k=='fmand':
+                m_=cari(seq,off,n,'mac')
+                if m_ is not None:dipakai.add(m_)
+        for n,i in enumerate(seq):
+            lo,up,Ib,E,l=D[i];t='cyc + %d'%off[n] if off[n] else 'cyc'
+            pre=[];post=[]
+            br=lo.k in BR
+            # --- bawah: hitung dulu dengan nilai lama
+            L=lo.k
+            def vi(r):return 'i%d'%r
+            if L=='lq':pre.append('const V4 lx = muat(m, i%d + %d);'%(lo.is_,lo.im))
+            elif L=='sq':post.append('simpan<%d>(m, i%d + %d, lx);'%(lo.d,lo.it,lo.im));pre.append('const V4 lx = f%d;'%lo.fs)
+            elif L=='ilw':pre.append('const int32_t ix = muati(m, i%d + %d, %d);'%(lo.is_,lo.im,lo.comp))
+            elif L=='isw':pre.append('simpan<%d>(m, i%d + %d, dari_int(i%d & 0xFFFF));'%(lo.d,lo.is_,lo.im,lo.it))
+            elif L=='iaddi':pre.append('const int32_t ix = i16(i%d + %d);'%(lo.is_,lo.imm))
+            elif L=='ialu':pre.append('const int32_t ix = i16(i%d %s i%d);'%(lo.is_,lo.op,lo.it))
+            elif L=='fcset':pass
+            elif L in('fcand','fcor','fceq','fcget'):
+                m_=cari(seq,off,n,'clip');c='k_%d'%m_ if m_ is not None else 'lihat(s.kv, s.kt, s.kk, %s)'%t
+                pre.append('const int32_t ix = %s;'%({'fcand':'(%s & 0x%xu) != 0','fcor':'(%s | 0x%xu) == 0xFFFFFFu','fceq':'%s == 0x%xu'}[L]%(c,lo.imm) if L!='fcget' else '%s & 0xFFF'%c))
+            elif L=='fmand':
+                m_=cari(seq,off,n,'mac');c='m_%d'%m_ if m_ is not None else 'lihat(s.mv, s.mt, s.mk, %s)'%t
+                pre.append('const int32_t ix = int32_t(%s & uint32_t(i%d & 0xFFFF));'%(c,lo.is_))
+            elif L=='move':pre.append('const V4 lx = f%d;'%lo.fs)
+            elif L=='mr32':pre.append('const V4 lx = __builtin_shufflevector(f%d, f%d, 1, 2, 3, 0);'%(lo.fs,lo.fs))
+            elif L=='lqi':pre.append('const V4 lx = muat(m, i%d); const int32_t ix = i16(i%d + 1);'%(lo.is_,lo.is_))
+            elif L=='lqd':pre.append('const int32_t ix = i16(i%d%s); const V4 lx = muat(m, ix);'%(lo.is_,' - 1' if lo.is_ else ''))
+            elif L=='sqi':pre.append('const V4 lx = f%d; const int32_t ax = i%d, ix = i16(i%d + 1);'%(lo.fs,lo.it,lo.it));post.append('simpan<%d>(m, ax, lx);'%lo.d)
+            elif L=='sqd':pre.append('const V4 lx = f%d; const int32_t ix = i16(i%d%s);'%(lo.fs,lo.it,' - 1' if lo.it else ''));post.append('simpan<%d>(m, ix, lx);'%lo.d)
+            elif L in('div','sqrt','rsqrt'):
+                pre.append('const float sx = f%d[%d], tx = f%d[%d];'%(lo.fs,lo.fsf,lo.ft,lo.ftf))
+                post.append('if (qr - (%s) > 0) cyc = qr%s; q = qn; qn = %s; qr = %s + %d;'%(t,' - %d'%off[n] if off[n] else '',{'div':'bagi(sx, tx)','sqrt':'akar(tx)','rsqrt':'bagi_akar(sx, tx)'}[L],t,13 if L=='rsqrt' else 7))
+            elif L=='waitq':post.append('if (qr - (%s) > 0) cyc = qr%s; q = qn;'%(t,' - %d'%off[n] if off[n] else ''))
+            elif L=='mtir':pre.append('const int32_t ix = i16(((I4)f%d)[%d]);'%(lo.fs,lo.fsf))
+            elif L=='mfir':pre.append('const V4 lx = dari_int(i%d);'%lo.is_)
+            elif L=='ilwr':pre.append('const int32_t ix = muati(m, i%d, %d);'%(lo.is_,lo.comp))
+            elif L=='iswr':pre.append('simpan<%d>(m, i%d, dari_int(i%d & 0xFFFF));'%(lo.d,lo.is_,lo.it))
+            elif L=='mfp':pre.append('if (pr - (%s) <= 0) p = pn; const V4 lx = v1(p);'%t)
+            elif L=='xtop':pre.append('const int32_t ix = int32_t(s.top & 0x3FF);')
+            elif L=='xitop':pre.append('const int32_t ix = int32_t(s.itop & 0x3FF);')
+            elif L=='xgkick':pre.append('kx%d = uint32_t(i%d) & 0xFFFF;'%(n,lo.is_))
+            elif L=='efu':pre.append('const float ex = efu(0x%x, f%d, %d);'%(lo.g,lo.fs,lo.fsf));post.append('p = pn; pn = ex; pr = %s + %d;'%(t,{0x70:11,0x71:18,0x72:18,0x73:24,0x76:12,0x77:18,0x78:12,0x7a:12}[lo.g]))
+            elif L=='waitp':post.append('if (pr - (%s) > 0) cyc = pr%s; p = pn;'%(t,' - %d'%off[n] if off[n] else ''))
+            if br:
+                # nilai lama VI bila ditulis tepat sebelum cabang
+                lama=None
+                if n>0:
+                    pl=D[seq[n-1]][0]
+                    if pl.tunda and pl.wi and pl.k not in():lama=pl.wi
+                def bv(r):return 'sebelum' if r and r==lama else 'i%d'%r
+                if L=='ib':w('        const bool ambil = int16_t(%s) %s int16_t(%s);'%(bv(lo.is_),lo.op,bv(lo.it)))
+                elif L=='ibz':w('        const bool ambil = int16_t(%s) %s 0;'%(bv(lo.is_),lo.op))
+                elif L in('jr','jalr'):w('        const uint32_t tuju = uint32_t(%s) & 0x7FF;'%bv(lo.is_))
+                if L in('bal','jalr'):pre.append('const int32_t ix = 0x%x;'%(A+i+2))
+            # simpan nilai lama untuk cabang berikutnya
+            if n+1<len(seq) and D[seq[n+1]][0].k in BR and lo.tunda and lo.wi:w('        const int32_t sebelum = i%d;'%lo.wi)
+            if up.q:w('        if (qr - (%s) <= 0) q = qn;'%t)
+            if L=='xgkick':w('        uint32_t kx%d;'%n)
+            fl=up.flag and (n in dipakai or (perlu_mac and keluarflag(n,'mac')))
+            if n in dipakai:w('        uint32_t m_%d;'%n)
+            cl=up.k=='clip' or L=='fcset'
+            if cl:w('        uint32_t k_%d;'%n)
+            w('        { // %x'%(A+i))
+            for x in pre:w('            '+x)
+            if up.k in('fmac','mm'):
+                w('            const V4 ux = %s;'%up.expr)
+                if up.flag and fl:
+                    e='macf<%d>(ux)'%up.d
+                    if n in dipakai:
+                        w('            m_%d = %s;'%(n,e));e='m_%d'%n
+                    if perlu_mac and keluarflag(n,'mac'):w('            antre(s.mv, s.mt, s.mk, %s, %s + 4);'%(e,t))
+            if up.k=='clip':w('            cw = klip(cw, f%d, f%d);'%(up.fs,up.ft))
+            if L=='fcset':w('            cw = 0x%x;'%lo.imm)
+            if cl:
+                w('            k_%d = cw;'%n)
+                if perlu_clip and keluarflag(n,'clip'):w('            antre(s.kv, s.kt, s.kk, cw, %s + 4);'%t)
+            if lo.wf and not up.wf==lo.wf[0]:w('            f%d = campur<%d>(f%d, lx);'%(lo.wf[0],lo.wf[1],lo.wf[0]))
+            if up.acc:w('            acc = campur<%d>(acc, ux);'%up.d)
+            elif up.wf:w('            f%d = campur<%d>(f%d, ux);'%(up.wf,up.d,up.wf))
+            for x in post:w('            '+x)
+            if lo.wi:w('            i%d = ix;'%lo.wi)
+            if Ib:w('            I = %s;'%('std::bit_cast<float>(0x%08xu)'%l))
+            w('        }')
+            if kick is not None:w('        kofVuKick(s, kx%d);'%kick);kick=None   # satu pasangan setelah XGKICK
+            if L=='xgkick':kick=n
+        if kick is not None:w('        kofVuKick(s, kx%d);'%kick)
+        if T:w('        cyc += %d;'%T)
+        j,i=akhir
+        if j=='jatuh':w('        goto L%x;'%(A+i))
+        elif j=='keluar':w('        hasil = VU_ASING | 0x%x; goto keluar;'%((A+i)&0x7ff))
+        elif j=='selesai':w('        hasil = VU_SELESAI | 0x%x; goto keluar;'%((A+i+2)&0x7ff))
+        else:
+            lo=D[i][0];E=D[i][3]
+            if E:
+                nx='0x%x'%((A+i+2)&0x7ff)
+                if lo.k in('ib','ibz'):nx='(ambil ? 0x%x : %s)'%((A+i+1+lo.im)&0x7ff,nx)
+                elif lo.k in('b','bal'):nx='0x%x'%((A+i+1+lo.im)&0x7ff)
+                else:nx='tuju'
+                w('        hasil = VU_SELESAI | %s; goto keluar;'%nx)
+            elif lo.k in('b','bal'):w('        '+lompat(i+1+lo.im))
+            elif lo.k in('jr','jalr'):w('        pc = tuju; goto ulang;')
+            else:w('        if (ambil) %s'%lompat(i+1+lo.im));w('        '+lompat(i+2))
+        w('    }')
+    w('keluar:\n    s.acc = acc; s.q = q; s.qn = qn; s.i = I; s.p = p; s.pn = pn; s.cyc = cyc; s.qr = qr; s.pr = pr; s.cw = cw;')
+    w('    '+' '.join('s.vf[%d] = f%d;'%(r,r) for r in sorted(wf)))
+    w('    '+' '.join('s.vi[%d] = i%d;'%(r,r) for r in sorted(wi)))
+    w('    return hasil;\n}\n')
+    return '\n'.join(out),len(blok)
+def sidik(P):
+    M=(1<<64)-1;h=0x9E3779B97F4A7C15^len(P)
+    for l,u in P:h=((h^(l|u<<32))*0x100000001B3)&M;h^=h>>29
+    return h
+def entri_mscal(path):
+    b=open(path,'rb').read()[0x80:0x80+0x685880];W=struct.unpack('<%dI'%(len(b)//4),b);r=set()
+    for w in W:
+        if w>>16 in(0x1400,0x1500) and (w&0xffff)<0x800:r.add(w&0xffff)
+    return r
+def main():
+    elf,out=sys.argv[1:3];os.makedirs(out,exist_ok=True);ent=entri_mscal(elf)
+    tamb=os.path.join(os.path.dirname(os.path.abspath(__file__)),'vu_masuk.txt')
+    if os.path.exists(tamb):ent|={int(x,16) for x in open(tamb).read().split()}
+    # alamat balik yang dimuat sebagai konstanta, dan lompatan ke overlay lain
+    for A,P,C in ambil(elf):
+        jr={r for l,u in P if not u>>31 for o in[bawah(l)] if o.k in('jr','jalr') for r in o.ri}|{15,8,12}
+        for i,(l,u) in enumerate(P):
+            if u>>31:continue
+            o=bawah(l)
+            if o.k=='iaddi' and not o.ri and o.wi in jr and 0<=o.imm<0x800:ent.add(o.imm)
+            if o.k in('b','bal','ib','ibz'):
+                t=A+i+1+o.im
+                if not A<=t<A+len(P):ent.add(t&0x7ff)
+    print('titik masuk:',' '.join('%x'%e for e in sorted(ent)))
+    lihat=set();K=[];G=[];src=[];gagal=0;nk=0
+    for A,P,C in ambil(elf):
+        if P in lihat:continue
+        lihat.add(P)
+        try:kode,nb=program(len(G),A,P,ent)
+        except ValueError as e:print('dilewati @%x n %d: %s'%(A,len(P),e));gagal+=1;continue
+        ks=len(K)
+        for a,n in C:K.append((a,n,sidik(P[a-A:a-A+n])))
+        G.append((A,len(P),ks,len(C)));src.append(kode)
+    H='#include "kof_vu.h"\n#include <bit>\n'
+    per=6;f=0
+    ada=set()
+    def tulis(nm,s):
+        ada.add(nm);p=out+'/'+nm
+        if not os.path.exists(p) or open(p).read()!=s:open(p,'w').write(s)
+    for i in range(0,len(src),per):tulis('vu_%02d.cpp'%(i//per),H+'\n'.join(src[i:i+per]))
+    t=H+''.join('uint32_t vu_g%d(KofVu &, uint32_t);\n'%i for i in range(len(G)))
+    t+='extern const KofVuKeping g_vuKeping[] = {\n'+''.join('    {0x%x, %d, 0x%016xull},\n'%k for k in K)+'};\n'
+    t+='extern const KofVuGambar g_vuGambar[] = {\n'+''.join('    {0x%x, %d, %d, %d, vu_g%d},\n'%(g+(i,)) for i,g in enumerate(G))+'};\nextern const unsigned g_vuJumlah = %d;\n'%len(G)
+    tulis('vu_tabel.cpp',t)
+    for x in os.listdir(out):
+        if x not in ada:os.remove(out+'/'+x)
+    print(len(G),'program,',gagal,'dilewati')
+main()

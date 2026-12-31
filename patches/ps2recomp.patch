@@ -1,0 +1,471 @@
+diff --git a/ps2xRecomp/src/lib/control_flow_analyzer.cpp b/ps2xRecomp/src/lib/control_flow_analyzer.cpp
+index f493863..a009e12 100644
+--- a/ps2xRecomp/src/lib/control_flow_analyzer.cpp
++++ b/ps2xRecomp/src/lib/control_flow_analyzer.cpp
+@@ -240,9 +240,13 @@ namespace ps2recomp
+                 if (jrInst->function == SPECIAL_JALR)
+                 {
+                     queueResumeEntryTarget(jrInst->address + 8u);
++                    // KOF: jalr selalu keluar fungsi; targetnya awal fungsi lain. Tidak perlu menjadikan
++                    // setiap instruksi di fungsi ini pintu masuk.
++                    continue;
+                 }
+ 
+                 bool foundTable = false;
++                bool looksLikeTable = false;
+ 
+                 uint32_t jrReg = jrInst->rs;
+ 
+@@ -278,6 +282,7 @@ namespace ps2recomp
+                             if (inst.opcode == OPCODE_SPECIAL && inst.function == SPECIAL_ADDU && inst.rd == baseReg)
+                             {
+                                 adduIndex = i;
++                                looksLikeTable = true;
+                                 tableBaseReg = inst.rs;
+                                 indexReg = inst.rt;
+                                 break;
+@@ -405,6 +410,30 @@ namespace ps2recomp
+                                 }
+                             }
+ 
++                            // KOF: batas tabel tidak terbaca (indeks lewat dsll32/dsra32). Baca sampai entri pertama
++                            // yang bukan instruksi di fungsi ini; kelebihan entri hanya menambah label.
++                            if (!foundTable && numCases == 0)
++                            {
++                                for (const auto &sec : m_sections)
++                                {
++                                    if (!sec.data || tableAddress < sec.address || tableAddress >= sec.address + sec.size)
++                                    {
++                                        continue;
++                                    }
++                                    for (uint32_t a = tableAddress; a + 4u <= sec.address + sec.size && numCases < 1000u; a += 4u)
++                                    {
++                                        uint32_t target = 0;
++                                        std::memcpy(&target, sec.data + (a - sec.address), 4);
++                                        if (target < function.start || target >= function.end || !instructionAddresses.contains(target))
++                                        {
++                                            break;
++                                        }
++                                        ++numCases;
++                                    }
++                                    break;
++                                }
++                            }
++
+                             if (!foundTable && numCases > 0 && numCases <= 1000)
+                             {
+                                 const Section *rodata = nullptr;
+@@ -462,7 +491,8 @@ namespace ps2recomp
+                         }
+                     }
+                 }
+-                if (!foundTable)
++                // KOF: jr tanpa penjumlahan indeks = tail call lewat pointer, selalu keluar fungsi.
++                if (!foundTable && looksLikeTable)
+                 {
+                     needsIndirectFallback = true;
+                 }
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 2ded06e..e7d2c55 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -10,6 +10,18 @@
+ #include <limits>
+ #include <stdexcept>
+ 
++extern std::atomic<uint64_t> g_kofVsync;
++bool kofTurbo();
++// Jam penjadwal. Dalam mode turbo (simulasi) menunggu berarti memajukan jam ini, bukan tidur.
++static std::chrono::steady_clock::duration s_kofGeser{};
++static std::chrono::steady_clock::time_point kofNow() { return std::chrono::steady_clock::now() + s_kofGeser; }
++static std::chrono::steady_clock::time_point kofTunggu(std::chrono::steady_clock::time_point batas)
++{
++    const auto n = kofNow();
++    if (kofTurbo() && batas > n && batas - n < std::chrono::seconds(1)) s_kofGeser += batas - n;
++    return batas - s_kofGeser;
++}
++
+ namespace
+ {
+     constexpr int KE_OK = 0;
+@@ -149,7 +161,7 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+     m_threads.emplace(main.id, std::move(main));
+     m_readyQueues[0].push_back(kMainThreadId);
+     scheduleEvent(m_eeCycle + kVBlankPeriodCycles,
+-                  std::chrono::steady_clock::now() + kVBlankPeriod,
++                  kofNow() + kVBlankPeriod,
+                   EeEvent{EeEventType::VBlankStart, 0, 0});
+     publishSnapshot();
+ }
+@@ -451,7 +463,7 @@ void EeScheduler::setupCurrentThread(uint32_t stack, uint32_t stackSize, uint32_
+ int EeScheduler::createThread(const EeThreadCreateParams &params)
+ {
+     assertExecutor();
+-    if (params.priority < 1 || params.priority >= kPriorityCount)
++    if (params.priority < 0 || params.priority >= kPriorityCount)
+     {
+         return KE_ILLEGAL_PRIORITY;
+     }
+@@ -517,6 +529,7 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
+         return KE_NOT_DORMANT;
+     }
+ 
++    if (std::getenv("KOF_THREAD")) std::fprintf(stderr, "[thr] START %d entry %x stack %x+%x pri %d ra %x\n", id, target->entry, target->stack, target->stackSize, target->currentPriority, getRegU32(&caller, 31));
+     target->context = R5900Context{};
+     target->context.pc = target->entry;
+     target->arg = arg;
+@@ -729,7 +742,7 @@ int EeScheduler::cancelWakeup(int id)
+ int EeScheduler::changePriority(int id, int priority, bool interruptSafe, int &oldPriority)
+ {
+     assertExecutor();
+-    if (priority < 1 || priority >= kPriorityCount)
++    if (priority < 0 || priority >= kPriorityCount)
+     {
+         return KE_ILLEGAL_PRIORITY;
+     }
+@@ -1104,7 +1117,7 @@ int EeScheduler::setAlarm(uint16_t ticks,
+     m_alarms.emplace(id, EeAlarm{id, ticks, handler, argument, gp, sp});
+     const uint64_t tickCount = ticks == 0u ? 1u : static_cast<uint64_t>(ticks);
+     scheduleEvent(m_eeCycle + tickCount * kAlarmTickCycles,
+-                  std::chrono::steady_clock::now() + std::chrono::microseconds(tickCount * kAlarmTickMicroseconds),
++                  kofNow() + std::chrono::microseconds(tickCount * kAlarmTickMicroseconds),
+                   EeEvent{EeEventType::Alarm, static_cast<uint32_t>(id), 0});
+     return id;
+ }
+@@ -1358,6 +1371,17 @@ uint32_t EeScheduler::setGsVSyncCallback(uint32_t callback, uint32_t gp, uint32_
+ 
+ void EeScheduler::completeVSync(uint64_t tick)
+ {
++    g_kofVsync.store(tick, std::memory_order_relaxed);
++    static const bool kofDaftar = std::getenv("KOF_THREAD") != nullptr;
++    if (kofDaftar && tick % 60u == 0u)
++    {
++        std::fprintf(stderr, "[thr] vsync %llu jalan %d\n", (unsigned long long)tick, m_currentThreadId);
++        for (const auto &[id, t] : m_threads)
++        {
++            std::fprintf(stderr, "[thr]  id %d st %d pri %d tunggu %d pc %x ra %x sp %x wakeup %d inv %zu\n", id, int(t.status), int(t.currentPriority), int(t.wait.reason),
++                         t.context.pc, getRegU32(&t.context, 31), getRegU32(&t.context, 29), int(t.wakeupCount), t.invocations.size());
++        }
++    }
+     assertExecutor();
+     std::vector<int> completed;
+     for (const auto &[id, candidate] : m_threads)
+@@ -1668,6 +1692,7 @@ void EeScheduler::makeRunning(GuestThread &item)
+ 
+ void EeScheduler::makeDormant(GuestThread &item)
+ {
++    if (std::getenv("KOF_THREAD")) std::fprintf(stderr, "[thr] MATI %d pc %x ra %x sp %x\n", item.id, item.context.pc, getRegU32(&item.context, 31), getRegU32(&item.context, 29));
+     removeReady(item);
+     removeFromWaitObject(item);
+     item.status = EeThreadStatus::Dormant;
+@@ -1809,7 +1834,7 @@ void EeScheduler::processDueDeadlines()
+         std::chrono::steady_clock::time_point pacingDeadline{};
+         {
+             std::unique_lock lock(m_eventMutex);
+-            const auto now = std::chrono::steady_clock::now();
++            const auto now = kofNow();
+             for (const ScheduledEvent &item : m_deadlines)
+             {
+                 if (item.deadlineCycle <= m_eeCycle &&
+@@ -1828,7 +1853,7 @@ void EeScheduler::processDueDeadlines()
+ 
+             if (now < pacingDeadline)
+             {
+-                m_eventCv.wait_until(lock, pacingDeadline, [this]()
++                m_eventCv.wait_until(lock, kofTunggu(pacingDeadline), [this]()
+                                      { return !m_events.empty() ||
+                                               m_stopRequested.load(std::memory_order_acquire); });
+                 if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
+@@ -1838,7 +1863,7 @@ void EeScheduler::processDueDeadlines()
+                 }
+             }
+ 
+-            const auto pacedNow = std::chrono::steady_clock::now();
++            const auto pacedNow = kofNow();
+             auto firstFuture = std::partition(m_deadlines.begin(), m_deadlines.end(),
+                                               [this, pacedNow](const ScheduledEvent &item)
+                                               { return item.deadlineCycle <= m_eeCycle &&
+@@ -1879,7 +1904,7 @@ void EeScheduler::processDueDeadlines()
+                 // time) is re-anchored to now. Chaining from the missed deadline would leave a
+                 // backlog of past deadlines that fire back-to-back once the load drops, running
+                 // the game faster than real time until the debt is repaid.
+-                const auto now = std::chrono::steady_clock::now();
++                const auto now = kofNow();
+                 const auto hostBase = (now - scheduled.hostDeadline > kVBlankPeriod) ? now : scheduled.hostDeadline;
+                 scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
+                               hostBase + kVBlankDuration,
+@@ -2062,7 +2087,7 @@ void EeScheduler::waitForEvent()
+     }
+     if (hasTimerDeadline)
+     {
+-        const auto timerHostDeadline = std::chrono::steady_clock::now() + eeCyclesToHostDuration(timerCycles);
++        const auto timerHostDeadline = kofNow() + eeCyclesToHostDuration(timerCycles);
+         if (timerHostDeadline < hostDeadline)
+         {
+             deadlineCycle = m_eeCycle + timerCycles;
+@@ -2070,7 +2095,7 @@ void EeScheduler::waitForEvent()
+         }
+     }
+ 
+-    const bool signaled = m_eventCv.wait_until(lock, hostDeadline, [this]()
++    const bool signaled = m_eventCv.wait_until(lock, kofTunggu(hostDeadline), [this]()
+                                                { return !m_events.empty() ||
+                                                         m_stopRequested.load(std::memory_order_acquire); });
+     if (!signaled)
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
+index f6f3e41..1501f5b 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
+@@ -209,6 +209,8 @@ namespace ps2_stubs
+         const uint32_t a0 = getRegU32(ctx, 4); // usually lbn
+         const uint32_t a1 = getRegU32(ctx, 5); // usually sector count
+         const uint32_t a2 = getRegU32(ctx, 6); // usually destination buffer
++        static const bool kofLog = std::getenv("KOF_LOGCD") != nullptr;
++        if (kofLog) std::fprintf(stderr, "[cd] lbn %x n %x buf %x ra %x\n", a0, a1, a2, getRegU32(ctx, 31));
+ 
+         struct CdReadArgs
+         {
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
+index 564d873..d165991 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
+@@ -822,7 +822,8 @@ namespace ps2_stubs
+                         }
+ 
+                         const size_t entryCount =
+-                            std::min(entries.size(), maxEntries > 0 ? static_cast<size_t>(maxEntries) : 0u);
++                            // KOF: maxent negatif = hitung semua entri (table boleh NULL).
++                            maxEntries < 0 ? entries.size() : std::min(entries.size(), static_cast<size_t>(maxEntries));
+                         if (entryCount == 0u || tableAddr == 0u)
+                         {
+                             result = static_cast<int32_t>(entryCount);
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
+index c3400aa..1797c72 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
+@@ -232,6 +232,8 @@ namespace ps2_syscalls
+             param->option,
+         };
+         setReturnS32(ctx, scheduler(rdram, ctx, runtime).createThread(decoded));
++        if (std::getenv("KOF_THREAD"))
++            std::fprintf(stderr, "[thr] CreateThread %d entry %x stack %x+%x pri %d ra %x\n", (int)getRegU32(ctx, 2), param->func, param->stack, param->stack_size, param->initial_priority, getRegU32(ctx, 31));
+     }
+ 
+     void DeleteThread(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+@@ -257,6 +259,8 @@ namespace ps2_syscalls
+         const int id = static_cast<int>(getRegU32(ctx, 4));
+         const uint32_t arg = getRegU32(ctx, 5);
+         GuestThread *target = ee.thread(id);
++        if (std::getenv("KOF_THREAD"))
++            std::fprintf(stderr, "[thr] StartThread %d ada %d st %d entry %x fn %d ra %x\n", id, target != nullptr, target ? int(target->status) : -1, target ? target->entry : 0, target ? runtime->hasFunction(target->entry) : 0, getRegU32(ctx, 31));
+         if (!target)
+         {
+             setReturnS32(ctx, KE_UNKNOWN_THID);
+diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+index 010bda4..95c062b 100644
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+@@ -1714,8 +1714,11 @@ void GSCpuBackend::Reset()
+     ResetNow();
+ }
+ 
++bool kofLewati();
+ void GSCpuBackend::Submit(const GSPrimitiveBatch &batch)
+ {
++    if (kofLewati())
++        return;
+     if (!m_async)
+     {
+         SubmitNow(batch);
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index e60e0ba..862a8b6 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -1056,8 +1056,10 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+     {
+         std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
+         const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
+-        m_asyncCallbackStackFloor = std::min(std::max(hardLimit, suggestedHeapBase), PS2_RAM_SIZE);
+-        m_asyncCallbackStackTop = PS2_RAM_SIZE;
++        // KOF: tumpukan callback di area kernel; program tamu dimuat mulai 0x100000, jadi tidak pernah bentrok.
++        (void)hardLimit;
++        m_asyncCallbackStackFloor = 0x00080000u;
++        m_asyncCallbackStackTop = 0x00100000u;
+     }
+ 
+     LoadedModule module;
+@@ -1295,6 +1297,12 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
+     const uint32_t s1 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[17], 0));
+     const uint32_t v0 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[2], 0));
+     const uint32_t v1 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[3], 0));
++    if (std::getenv("KOF_TUMPUKAN")) {
++        for (uint32_t a = (sp & ~15u) - 0x180u; a < (sp & ~15u) + 0x80u; a += 16u) {
++            const uint32_t *w = reinterpret_cast<const uint32_t *>(rdram + (a & PS2_RAM_MASK));
++            std::fprintf(stderr, "[stk] %08x: %08x %08x %08x %08x\n", a, w[0], w[1], w[2], w[3]);
++        }
++    }
+ 
+     auto readGuestU32At = [rdram](uint32_t addr, uint32_t &out) -> bool
+     {
+@@ -1492,11 +1500,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+         return false;
+     }
+ 
+-    if (ctx->pc == entryPc)
+-    {
+-        ctx->pc = fallthroughPc;
+-    }
+-
++    (void)entryPc;
+     return ctx->pc == fallthroughPc;
+ }
+ 
+diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+index f872edd..1198ab8 100644
+--- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
++++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+@@ -2,6 +2,8 @@
+ #include "runtime/ps2_memory.h"
+ #include <cstring>
+ 
++void kofVuUnggah(uint32_t alamatByte, const uint8_t *data, uint32_t byte);
++
+ enum VIFCmd : uint8_t
+ {
+     VIF_NOP = 0x00,
+@@ -477,6 +479,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+                 if (pos + copyBytes <= sizeBytes)
+                 {
+                     std::memcpy(m_vu1Code + destAddr, data + pos, copyBytes);
++                    kofVuUnggah(destAddr, data + pos, copyBytes);
+                     markVU1CodeModified();
+                 }
+             }
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+index f19e281..2973a41 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -14,6 +14,11 @@
+ #include <limits>
+ #include <ps2_log.h>
+ 
++bool kofVuJalan(VU1State &st, uint8_t *mem, PS2Memory *memory);
++#include <vector>
++int g_kofRekam = 0;                      // hanya untuk KOF_VUCEK
++std::vector<uint8_t> g_kofPaketA, g_kofPaketB;
++
+ namespace
+ {
+     constexpr uint8_t laneForComponent(uint32_t component)
+@@ -918,6 +923,12 @@ void VU1Interpreter::finishXgkick()
+ {
+     if (!m_xgkick.active)
+         return;
++    if (g_kofRekam == 1)
++    {
++        g_kofPaketA.insert(g_kofPaketA.end(), m_xgkick.packet.data(), m_xgkick.packet.data() + m_xgkick.totalBytes);
++        m_xgkick.active = false;
++        return;
++    }
+ 
+     if (m_activeMemory)
+         m_activeMemory->submitGifPacket(GifPathId::Path1, m_xgkick.packet.data(), m_xgkick.totalBytes);
+@@ -1605,7 +1616,20 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
+     m_state.vf[0][1] = 0.0f;
+     m_state.vf[0][2] = 0.0f;
+     m_state.vf[0][3] = 1.0f;
++    const uint64_t kofAwal = m_cycle;
++    const uint32_t kofPc = startPC;
+     run(vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles);
++    static const bool kofVu = std::getenv("KOF_VU") != nullptr;
++    if (kofVu && maxCycles > 5000u) {
++        static uint64_t n = 0, tot = 0, hang = 0; ++n; tot += m_cycle - kofAwal;
++        if (m_cycle - kofAwal >= maxCycles && ++hang <= 12u) {
++            std::fprintf(stderr, "[vu] HABIS start %x pc %x top %x itop %x vi", kofPc, m_state.pc, m_state.top, m_state.itop);
++            for (int i = 0; i < 16; ++i) std::fprintf(stderr, " %x", m_state.vi[i]);
++            std::fprintf(stderr, "\n");
++            if (hang == 1u) { FILE *f = std::fopen("/tmp/vu.bin", "wb"); std::fwrite(vuCode, 1, codeSize, f); std::fwrite(vuData, 1, dataSize, f); std::fclose(f); }
++        }
++        if (n % 5000u == 0u) std::fprintf(stderr, "[vu] n %llu rata %llu habis %llu\n", (unsigned long long)n, (unsigned long long)(tot / n), (unsigned long long)hang);
++    }
+ }
+ 
+ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
+@@ -1617,7 +1641,20 @@ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
+     m_state.itop = itop;
+     m_state.stoppedByD = false;
+     m_state.stoppedByT = false;
++    const uint64_t kofAwal = m_cycle;
++    const uint32_t kofPc = m_state.pc;
+     run(vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles);
++    static const bool kofVu = std::getenv("KOF_VU") != nullptr;
++    if (kofVu) {
++        static uint64_t n = 0, tot = 0, hang = 0; ++n; tot += m_cycle - kofAwal;
++        if (m_cycle - kofAwal >= maxCycles && ++hang <= 12u) {
++            std::fprintf(stderr, "[vu] HABIS-R start %x pc %x top %x itop %x vi", kofPc, m_state.pc, m_state.top, m_state.itop);
++            for (int i = 0; i < 16; ++i) std::fprintf(stderr, " %x", m_state.vi[i]);
++            std::fprintf(stderr, "\n");
++            if (hang == 1u) { FILE *f = std::fopen("/tmp/vu.bin", "wb"); std::fwrite(vuCode, 1, codeSize, f); std::fwrite(vuData, 1, dataSize, f); std::fclose(f); }
++        }
++        if (n % 5000u == 0u) std::fprintf(stderr, "[vu] lanjut %llu rata %llu habis %llu\n", (unsigned long long)n, (unsigned long long)(tot / n), (unsigned long long)hang);
++    }
+ }
+ 
+ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1629,6 +1666,56 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+     m_activeGs = &gs;
+     m_activeMemory = memory;
+ 
++    // KOF: program VU1 yang sudah diterjemahkan statis.
++    static const bool kofLama = std::getenv("KOF_VULAMA") != nullptr;
++    if (m_unit == Unit::VU1 && memory && !kofLama)
++    {
++        static const bool kofCek = std::getenv("KOF_VUCEK") != nullptr;
++        if (kofCek)
++        {
++            static std::vector<uint8_t> salin(0x4000);
++            static VU1Interpreter lain(Unit::VU1);
++            std::memcpy(salin.data(), vuData, 0x4000);
++            lain.resetScheduler();
++            lain.m_state = m_state;
++            lain.m_workingClip = m_state.clip;
++            const uint32_t mulai = m_state.pc;
++            g_kofPaketA.clear(); g_kofPaketB.clear();
++            g_kofRekam = 1;
++            lain.run(vuCode, codeSize, salin.data(), dataSize, gs, nullptr, maxCycles);
++            g_kofRekam = 2;
++            const int r0 = std::fegetround();
++            std::fesetround(FE_TOWARDZERO);
++            const bool ok = kofVuJalan(m_state, vuData, memory);
++            std::fesetround(r0);
++            g_kofRekam = 0;
++            static int n = 0, beda = 0; ++n;
++            if (ok)
++            {
++                int bm = 0, bv = 0, bi = 0, b1 = -1;
++                float maxe = 0;
++                for (int i = 0; i < 0x1000; ++i) {
++                    float a, b; std::memcpy(&a, salin.data() + i * 4, 4); std::memcpy(&b, vuData + i * 4, 4);
++                    if (std::memcmp(&a, &b, 4)) { int32_t x, y; std::memcpy(&x, &a, 4); std::memcpy(&y, &b, 4); if (std::abs(x - y) > 4) { ++bm; if (b1 < 0) b1 = i; } }
++                }
++                for (int i = 0; i < 16; ++i) bi += lain.m_state.vi[i] != m_state.vi[i];
++                for (int i = 0; i < 128; ++i) { int32_t x, y; std::memcpy(&x, &lain.m_state.vf[0][0] + i, 4); std::memcpy(&y, &m_state.vf[0][0] + i, 4); bv += std::abs((int64_t)x - y) > 4; }
++                const bool bp = g_kofPaketA.size() != g_kofPaketB.size();
++                int isi = 0; if (!bp) for (size_t i = 0; i + 4 <= g_kofPaketA.size(); i += 4) { int32_t x, y; std::memcpy(&x, &g_kofPaketA[i], 4); std::memcpy(&y, &g_kofPaketB[i], 4); isi += std::abs((int64_t)x - y) > 4; }
++                if ((bm || bv || bi || bp || isi || lain.m_state.pc != m_state.pc) && ++beda <= 40)
++                    std::fprintf(stderr, "[vucek] beda mulai %x pc %x/%x mem %d (kata %x) vf %d vi %d paket %zu/%zu isi %d\n", mulai / 8, lain.m_state.pc / 8, m_state.pc / 8, bm, b1, bv, bi, g_kofPaketA.size(), g_kofPaketB.size(), isi);
++            }
++            if (n % 2000 == 0) std::fprintf(stderr, "[vucek] %d program, beda %d\n", n, beda);
++            if (ok) return;
++        }
++        const int r = std::fegetround();
++        std::fesetround(FE_TOWARDZERO);
++        const bool selesai = kofVuJalan(m_state, vuData, memory);
++        std::fesetround(r);
++        if (selesai)
++            return;
++    }
++
+     const int previousRoundingMode = std::fegetround();
+     const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
+     const uint64_t budgetEnd = m_cycle + maxCycles;

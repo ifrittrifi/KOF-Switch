@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Ubah panggilan lewat tabel hasil ps2_recomp menjadi panggilan langsung.
+Pakai: susun_panggilan.py GEN_ASAL GEN_HASIL
+Berhenti dengan kode 1 bila masih ada panggilan bertarget tetap yang lewat tabel."""
+import os,re,sys
+src,dst=sys.argv[1:3];os.makedirs(dst,exist_ok=True)
+reg=open(src+'/register_functions.cpp').read()
+fn={int(a,16):n for n,a in re.findall(r'Table\[\d+\] = (\w+); // 0x([0-9a-f]+)',reg)}
+# urutan menurut alamat di berkas; nama pertama = pemilik
+CALL=re.compile(r'if \(!runtime->dispatchGuestBranch\(rdram, ctx, 0x([0-9A-F]+)u, 0x[0-9A-F]+u, (0x[0-9A-F]+u), PS2Runtime::GuestBranchKind::DirectCall, "[^"]*"\)\)')
+JUMP=re.compile(r'if \(!runtime->dispatchGuestBranch\(rdram, ctx, 0x([0-9A-F]+)u, 0x[0-9A-F]+u, 0x0u, PS2Runtime::GuestBranchKind::DirectJump, "[^"]*"\)\) \{\s*return;\s*\}')
+ICALL=re.compile(r'if \(!runtime->dispatchGuestBranch\(rdram, ctx, ([^,]+), (0x[0-9A-F]+u), (0x[0-9A-F]+u), PS2Runtime::GuestBranchKind::IndirectCall, "[^"]*"\)\)')
+IJUMP=re.compile(r'if \(!runtime->dispatchGuestBranch\(rdram, ctx, ([^,]+), (0x[0-9A-F]+u), 0x0u, PS2Runtime::GuestBranchKind::IndirectJump, "[^"]*"\)\) \{\s*return;\s*\}')
+# pc per instruksi: buang bila isinya satu pernyataan tanpa runtime / pindah alur
+PC=re.compile(r'(    // 0x[0-9a-f]+: 0x[^\n]*\n)    ctx->pc = 0x[0-9a-f]+u;\n(?=(    [^\n]*;\n)(?:    //|label_))')
+# penanda slot tunda: hanya dipakai bila isinya bisa memanggil runtime
+DS=re.compile(r'[ ]+ctx->pc = 0x[0-9A-Fa-f]+u;\n[ ]+ctx->in_delay_slot = true;\n[ ]+ctx->branch_pc = 0x[0-9A-Fa-f]+u;\n((?:(?![ ]+ctx->in_delay_slot)[^\n]*\n){0,40}?)[ ]+ctx->in_delay_slot = false;\n')
+# pc sebelum label / komentar instruksi berikutnya, dan pc sebelum goto lokal: tidak ada pembacanya
+PL=re.compile(r'\n    ctx->pc = 0x[0-9A-Fa-f]+u;(?=\n(?:    // 0x|label_))')
+PG=re.compile(r'\n[ ]+ctx->pc = 0x[0-9A-Fa-f]+u;(?=\n[ ]+goto label_)')
+n=dict(ds=0,langsung=0,lompat=0,reg=0,lompat_reg=0,pc=0,hilang=0)
+def call(m):
+    f=fn.get(int(m[1],16))
+    if not f:n['hilang']+=1;return m[0]
+    n['langsung']+=1;return f'if (!kofPanggil(rdram, ctx, runtime, {f}, 0x{m[1]}u, {m[2]}))'
+def jump(m):
+    f=fn.get(int(m[1],16))
+    if not f:n['hilang']+=1;return m[0]
+    n['lompat']+=1;return f'kofLompat(rdram, ctx, runtime, {f}, 0x{m[1]}u); return;'
+def icall(m):n['reg']+=1;return f'if (!kofPanggilReg(rdram, ctx, runtime, {m[1]}, {m[2]}, {m[3]}))'
+def ijump(m):n['lompat_reg']+=1;return f'kofLompatReg(rdram, ctx, runtime, {m[1]}, {m[2]}); return;'
+def pc(m):
+    s=m[2]
+    if 'runtime' in s or 'return' in s or 'goto' in s or 'ctx->pc' in s or 'cop0' in s:return m[0]
+    n['pc']+=1;return m[1]
+def ds(m):
+    if 'runtime' in m[1]:return m[0]
+    n['ds']+=1;return m[1]
+baru=set()
+for f in sorted(os.listdir(src)):
+    s=open(f'{src}/{f}').read()
+    if f.endswith('.cpp') and f!='register_functions.cpp':
+        s=CALL.sub(call,s);s=JUMP.sub(jump,s);s=ICALL.sub(icall,s);s=IJUMP.sub(ijump,s);
+        if 'if (ctx->pc == 0x' not in s:s=DS.sub(ds,s);s=PC.sub(pc,s);s=PG.sub('',s);s=PL.sub('',s)
+        s=s.replace('runtime->eeCheckpointDue()','kofCek(runtime, 32)')
+        # memori game tidak pernah tumpang tindih dengan register: biarkan compiler menahan register
+        s=re.sub(r'(?m)^(void \w+\(uint8_t\s*\*\s*rdram, R5900Context\s*\*)\s*ctx,',r'\1 __restrict ctx,',s)
+        s=s.replace('#include "ps2_stubs.h"\n','#include "ps2_stubs.h"\n#include "kof_panggil.h"\n',1)
+        if 'kof' in s and 'kof_panggil.h' not in s:s='#include "kof_panggil.h"\n'+s
+    baru.add(f);p=f'{dst}/{f}'
+    if not os.path.exists(p) or open(p).read()!=s:open(p,'w').write(s)   # waktu berkas dijaga untuk cache
+for f in set(os.listdir(dst))-baru:os.remove(f'{dst}/{f}')
+print(n)
+sisa=sum(open(f'{dst}/{f}').read().count('GuestBranchKind::Direct') for f in baru)
+print('sisa lewat tabel:',sisa);sys.exit(1 if sisa else 0)
