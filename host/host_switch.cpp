@@ -5,7 +5,6 @@
 #include "gsvk.h"
 #include "profil_kof.h"
 #include "kof_cheat.h"
-#include "ps2_audio_stream.h"
 #include "ps2_runtime.h"
 #include <mesabo2/mesabo2.h>
 #include <condition_variable>
@@ -24,6 +23,8 @@
 #ifndef KOF_VERSI
 #define KOF_VERSI "lokal"
 #endif
+
+uint64_t spu2AudioPushedFrames(); uint64_t spu2AudioUnderruns(); uint64_t spu2AudioLatencyDroppedFrames();
 
 namespace {
 PadState g_pad;
