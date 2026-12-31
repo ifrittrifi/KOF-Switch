@@ -8,7 +8,7 @@
 #include "kof_panggil.h"
 #include <atomic>
 extern std::atomic<uint64_t> g_kofVsync;
-std::atomic<bool> g_kofLebar{false};
+std::atomic<uint64_t> g_kofLebarVsync{0};
 
 // Awal RwCameraSetViewWindow (0x13B2F0), a1 -> {x, y}. Selama pertandingan sudut pandang 4:3 dilebarkan menjadi 16:9;
 // tinggi pandang tetap, jadi model tidak berubah bentuk dan penyaringan objek di tepi ikut melebar.
@@ -18,16 +18,16 @@ void kofKaitKamera(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
     if (!kofBaca<uint32_t>(rdram, 0x817D80) || !kofBaca<uint32_t>(rdram, 0x817F40)) return;     // kedua petarung ada
     const uint32_t a = GPR_U32(ctx, 5); const float x = kofBaca<float>(rdram, a), y = kofBaca<float>(rdram, a + 4);
     if (!(y > 0) || x / y < 1.32f || x / y > 1.35f) return;
-    kofTulis<float>(rdram, a, x * (4.0f / 3.0f)); g_kofLebar.store(true, std::memory_order_relaxed);
+    kofTulis<float>(rdram, a, x * (4.0f / 3.0f)); g_kofLebarVsync.store(g_kofVsync.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 }
 #ifndef SWITCH
 void kofAwas(uint8_t *ram, uint64_t vsync);
 #endif
-void kofTiapVblank(uint8_t *ram, uint64_t vsync)
+bool kofTiapVblank(uint8_t *ram, uint64_t vsync)
 {
-    // Saat kilatan super kamera tidak diperbarui puluhan frame, jadi patokannya petarung masih ada, bukan waktu.
+    // Saat kilatan super kamera tidak diperbarui puluhan frame, jadi profil gsvk juga melihat HUD.
     uint32_t p1, p2; std::memcpy(&p1, ram + 0x817D80, 4); std::memcpy(&p2, ram + 0x817F40, 4);
-    if (!p1 || !p2) g_kofLebar.store(false, std::memory_order_relaxed);
+    if (!p1 || !p2) g_kofLebarVsync.store(0, std::memory_order_relaxed);
 #ifndef SWITCH
     kofAwas(ram, vsync);
     static const bool diam = std::getenv("KOF_DIAM") != nullptr;     // lawan berdiri diam: dianggap pemain 2 tanpa tombol
@@ -53,4 +53,9 @@ void kofTiapVblank(uint8_t *ram, uint64_t vsync)
         }
     }
     kofCheat(ram, vsync);
+#ifndef SWITCH
+    static const bool ketat = std::getenv("KOF_KETAT") != nullptr;
+    if (ketat) return false;
+#endif
+    return p1 && p2;
 }

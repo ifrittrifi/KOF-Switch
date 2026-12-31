@@ -19,7 +19,7 @@ struct KofVu {
     float q, qn, p, pn, i;
     int32_t cyc, qr, pr;          // waktu lokal; kapan Q/P baru terlihat
     uint32_t r, cw;               // R, clip kerja
-    uint32_t mv[8]; int32_t mt[8]; uint32_t mk;   // MAC tertunda 4 siklus
+    V4 mv[8]; int32_t mt[8]; int32_t md[8]; uint32_t mk;   // hasil FMAC tertunda 4 siklus; flag MAC baru dihitung saat dibaca (md 0 = sudah berupa flag)
     uint32_t kv[8]; int32_t kt[8]; uint32_t kk;   // clip tertunda 4 siklus
     uint32_t top, itop;
     uint8_t *mem; void *host;
@@ -94,6 +94,18 @@ VI uint32_t klip(uint32_t cw, V4 s, V4 t)
     return ((cw << 6) | x) & 0xFFFFFF;
 }
 VI void antre(uint32_t *v, int32_t *t, uint32_t &k, uint32_t x, int32_t siap) { k = (k + 1) & 7; v[k] = x; t[k] = siap; }
+template <int D> VI void antrem(KofVu &s, V4 r, int32_t siap) { const uint32_t k = s.mk = (s.mk + 1) & 7; s.mv[k] = r; s.mt[k] = siap; s.md[k] = D; }
+VI uint32_t macb(V4 r, int32_t d)
+{
+    if (!d) return uint32_t(((I4)r)[0]);
+    const uint32_t f = macf<15>(r); return f & uint32_t(d | d << 4);
+}
+VI uint32_t lihatm(const KofVu &s, int32_t kini)
+{
+    uint32_t k = s.mk;
+    for (unsigned j = 0; j < 7; ++j, k = (k - 1) & 7) if (s.mt[k] - kini <= 0) break;
+    return macb(s.mv[k], s.md[k]);
+}
 VI uint32_t lihat(const uint32_t *v, const int32_t *t, uint32_t k, int32_t kini)
 {
     for (unsigned j = 0; j < 7; ++j, k = (k - 1) & 7) if (t[k] - kini <= 0) return v[k];

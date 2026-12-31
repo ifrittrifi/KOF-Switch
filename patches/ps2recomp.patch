@@ -1,5 +1,5 @@
 diff --git a/ps2xIOP/src/emulator/core/iop_cpu.cpp b/ps2xIOP/src/emulator/core/iop_cpu.cpp
-index 511e3a8..b0c9043 100644
+index 511e3a8..255b078 100644
 --- a/ps2xIOP/src/emulator/core/iop_cpu.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_cpu.cpp
 @@ -1,3 +1,6 @@
@@ -9,16 +9,18 @@ index 511e3a8..b0c9043 100644
  #include "iop_cpu.h"
  #include "iop_memory.h"
  
-@@ -376,6 +379,12 @@ namespace ps2x::iop::detail
+@@ -376,6 +379,14 @@ namespace ps2x::iop::detail
                  raiseException(cpu, 4u, pc, wasDelaySlot, address);
                  break;
              }
++#ifndef SWITCH
 +            {
 +                static const char *intai = std::getenv("KOF_INTAI");
 +                static const uint32_t awal = intai ? std::strtoul(intai, nullptr, 16) : 0, akhir = intai && std::strchr(intai, ':') ? std::strtoul(std::strchr(intai, ':') + 1, nullptr, 16) : 0;
 +                if (intai && (address & 0x1FFFFF) >= awal && (address & 0x1FFFFF) < akhir)
 +                    std::fprintf(stderr, "[intai] pc %x baca %x isi %x ra %x\n", pc, address, m_memory.read32(address), cpu.gpr[31]);
 +            }
++#endif
              load(rt, m_memory.read32(address));
              break;
          }
@@ -117,15 +119,43 @@ index 3d80897..e9f9f8b 100644
              timer.compareCycle = UINT64_MAX;
              timer.overflowCycle = UINT64_MAX;
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index 0baa4ca..5fdd6a9 100644
+index 0baa4ca..b098984 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -1,3 +1,4 @@
+@@ -1,3 +1,8 @@
++#include <unordered_map>
++#include <algorithm>
++#include <vector>
++#include <cstdio>
 +#include <cstdlib>
  #include "iop_emulator.h"
  #include "imports/iop_cdvd.h"
  #include "imports/iop_dmacman.h"
-@@ -692,6 +693,9 @@ namespace ps2x::iop::detail
+@@ -443,6 +448,23 @@ namespace ps2x::iop::detail
+                 }
+             }
+ 
++#ifndef SWITCH
++            // KOF_IOPPC=1 : sebaran pc IOP per 256 bait, dicetak tiap 20 juta instruksi
++            static const bool sebar = std::getenv("KOF_IOPPC") != nullptr;
++            if (sebar)
++            {
++                static std::unordered_map<uint32_t, uint64_t> h; static uint64_t n = 0;
++                ++h[physicalAddress(cpu.pc) >> 6];
++                if (++n % 20000000u == 0u)
++                {
++                    std::vector<std::pair<uint64_t, uint32_t>> v; for (auto &[k, c] : h) v.push_back({c, k << 6});
++                    std::sort(v.rbegin(), v.rend());
++                    std::fprintf(stderr, "[ioppc] siklus %llu:", (unsigned long long)totalCycles);
++                    for (size_t i = 0; i < v.size() && i < 24; ++i) std::fprintf(stderr, " %x=%.1f%%", v[i].second, v[i].first / 200000.0);
++                    std::fprintf(stderr, "\n"); h.clear();
++                }
++            }
++#endif
+             const bool running = cpuCore.executeInstruction(cpu);
+             schedulePendingDma();
+             ++totalInstructions;
+@@ -692,6 +714,9 @@ namespace ps2x::iop::detail
              const uint64_t giveUp = totalCycles + kIopClockHz; // a busy-looping thread must not hang the EE
              while (mustWait() && totalCycles < giveUp)
                  runCycles(kSliceCycles);
@@ -243,7 +273,7 @@ index f493863..a009e12 100644
                      needsIndirectFallback = true;
                  }
 diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
-index 06d1dc1..785f283 100644
+index 06d1dc1..bccd4fe 100644
 --- a/ps2xRuntime/include/ps2_runtime.h
 +++ b/ps2xRuntime/include/ps2_runtime.h
 @@ -16,6 +16,7 @@
@@ -263,7 +293,15 @@ index 06d1dc1..785f283 100644
          // Initialize VU0 registers
          vu0_q = 1.0f; // Q register usually initialized to 1.0
  
-@@ -441,7 +444,12 @@ public:
+@@ -397,6 +400,7 @@ public:
+     const EeScheduler &eeScheduler() const;
+     void postEeEvent(EeEvent event);
+     bool eeCheckpointDue(uint32_t cycles = 32u) noexcept;
++    bool eeTungguPeristiwa() noexcept;      // putaran menunggu: lompati waktu sampai kejadian berikut (paling jauh 4096 siklus)
+     [[noreturn]] void eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc);
+ 
+     struct EeExitHandlerRegistration
+@@ -441,7 +445,12 @@ public:
      inline PS2Memory &memory() { return m_memory; }
      inline const PS2Memory &memory() const { return m_memory; }
  
@@ -277,6 +315,14 @@ index 06d1dc1..785f283 100644
      inline const GS &gs() const { return m_gs; }
      inline GifArbiter &gifArbiter() { return m_gifArbiter; }
      inline const GifArbiter &gifArbiter() const { return m_gifArbiter; }
+@@ -511,6 +520,7 @@ private:
+     mutable std::mutex m_guestHeapMutex;
+     mutable std::mutex m_asyncCallbackStackMutex;
+     std::vector<GuestHeapBlock> m_guestHeapBlocks;
++    uint32_t m_guestHeapPetunjuk[32]{};     // per kelas ukuran 2^k: tidak ada blok kosong >= 2^k sebelum alamat ini
+     uint32_t m_guestHeapBase = 0x00100000u;
+     uint32_t m_guestHeapEnd = 0x00100000u;
+     uint32_t m_guestHeapLimit = PS2_RAM_SIZE;
 diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
 index 65be538..d1e049c 100644
 --- a/ps2xRuntime/include/ps2_runtime_macros.h
@@ -306,6 +352,35 @@ index 65be538..d1e049c 100644
  
  // Additional VU0 operations
  #define PS2_VSQRT(x) sqrtf(x)
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index cfacd16..af50f8b 100644
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -270,7 +270,7 @@ public:
+     // Guest checkpoints arrive every few dozen cycles; running the IOP that often spent more time
+     // in its scheduler than in IRX code. One IOP time slice (256 IOP cycles) per batch keeps the
+     // processors within a few microseconds of each other.
+-    static constexpr uint64_t kIopBatchEeCycles = 2048ull;
++    static constexpr uint64_t kIopBatchEeCycles = 8192ull;
+ 
+     explicit EeScheduler(PS2Runtime &runtime);
+     ~EeScheduler();
+@@ -283,6 +283,7 @@ public:
+     void requestStop();
+     void postEvent(EeEvent event);
+     [[nodiscard]] bool checkpointDue(uint32_t cycles = kGeneratedCheckpointCycles) noexcept;
++    [[nodiscard]] uint32_t siklusSampaiPeristiwa(uint32_t batas) const noexcept;
+     // Advances EE time and runs the IOP up to it immediately.
+     void accountCycles(uint32_t cycles) noexcept;
+     [[nodiscard]] bool isExecutingGuest() const noexcept;
+@@ -434,6 +435,7 @@ private:
+     uint32_t m_pendingEeTimerInterrupts = 0;
+     uint64_t m_eeCycle = 0;
+     uint64_t m_iopPendingEeCycles = 0;
++    uint64_t m_timerTertunda = 0u;
+     uint64_t m_sliceEndCycle = kDefaultTimeSliceCycles;
+     std::thread::id m_executorThread{};
+     std::atomic<bool> m_running{false};
 diff --git a/ps2xRuntime/include/runtime/gs/gs_backend.h b/ps2xRuntime/include/runtime/gs/gs_backend.h
 index 3f00d01..34dae17 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_backend.h
@@ -324,10 +399,18 @@ index 3f00d01..34dae17 100644
 +    virtual void Tampil(const GSPresentationRequest &) {}
  };
 diff --git a/ps2xRuntime/include/runtime/gs/gs_frontend.h b/ps2xRuntime/include/runtime/gs/gs_frontend.h
-index 4c3f641..4593db1 100644
+index 4c3f641..9f0438a 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_frontend.h
 +++ b/ps2xRuntime/include/runtime/gs/gs_frontend.h
-@@ -130,6 +130,9 @@ public:
+@@ -107,6 +107,7 @@ public:
+     void setRasterBackend(std::unique_ptr<GSRasterBackend> backend);
+ 
+     void processGIFPacket(const uint8_t *data, uint32_t sizeBytes);
++    void isiGambar(const uint8_t *data, uint32_t sizeBytes);   // isi tag IMAGE yang dikirim terpisah dari tagnya
+     bool processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes);
+     void uploadImageNative(uint64_t bitbltbuf,
+                            uint64_t trxpos,
+@@ -130,6 +131,9 @@ public:
      void setDebugHistoryPaused(bool paused);
      bool getPreferredDisplaySource(GSFrameReg &outSource, uint32_t &outDestFbp) const;
      void latchHostPresentationFrame();
@@ -337,7 +420,7 @@ index 4c3f641..4593db1 100644
      bool copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
                                            uint32_t &outWidth,
                                            uint32_t &outHeight,
-@@ -215,6 +218,9 @@ private:
+@@ -215,6 +219,9 @@ private:
      GSVertex m_vtxQueue[kMaxVerts];
      int m_vtxCount = 0;
      int m_vtxIndex = 0;
@@ -368,10 +451,16 @@ index 2012083..fba5da7 100644
      bool empty() const { return m_queue.empty(); }
  
 diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
-index 09f3d9c..350801f 100644
+index 09f3d9c..177a134 100644
 --- a/ps2xRuntime/include/runtime/ps2_memory.h
 +++ b/ps2xRuntime/include/runtime/ps2_memory.h
-@@ -6,6 +6,10 @@
+@@ -1,11 +1,16 @@
+ #ifndef PS2_MEMORY_H
+ #define PS2_MEMORY_H
+ 
++#include <algorithm>
+ #include <cstddef>
+ #include <cstdint>
  #include <array>
  #include <functional>
  #include <vector>
@@ -382,7 +471,56 @@ index 09f3d9c..350801f 100644
  #include <unordered_map>
  #include <atomic>
  #include <iostream>
-@@ -345,6 +349,7 @@ public:
+@@ -269,6 +274,40 @@ struct JumpTable
+     std::vector<uint32_t> targets; // Jump targets
+ };
+ 
++// Register IO: 0x10000000-0x1000FFFF sebagai larik (dipakai ribuan kali per frame), sisanya tetap peta hash.
++class PetaIo
++{
++public:
++    struct Isi { uint32_t second = 0; bool ada = false; };
++    Isi *find(uint32_t a)
++    {
++        if (a - 0x10000000u < 0x10000u) { Isi &x = m_isi[(a & 0xFFFFu) >> 2]; if ((a & 3u) == 0u) return x.ada ? &x : nullptr; }
++        const auto it = m_lain.find(a); return it == m_lain.end() ? nullptr : &it->second;
++    }
++    const Isi *find(uint32_t a) const { return const_cast<PetaIo *>(this)->find(a); }
++    static constexpr Isi *end() { return nullptr; }
++    size_t count(uint32_t a) const { return find(a) != nullptr; }
++    uint32_t &operator[](uint32_t a)
++    {
++        Isi &x = a - 0x10000000u < 0x10000u && (a & 3u) == 0u ? m_isi[(a & 0xFFFFu) >> 2] : m_lain[a];
++        x.ada = true; return x.second;
++    }
++    void clear() { std::fill(m_isi.begin(), m_isi.end(), Isi{}); m_lain.clear(); }
++
++private:
++    std::vector<Isi> m_isi = std::vector<Isi>(0x4000);
++    std::unordered_map<uint32_t, Isi> m_lain;
++};
++
++// Penampung rantai DMA. resize() tidak mengisi nol: isinya selalu langsung ditimpa.
++template <class T> struct AlokasiMentah : std::allocator<T>
++{
++    template <class U> struct rebind { using other = AlokasiMentah<U>; };
++    template <class U> void construct(U *p) noexcept { ::new (static_cast<void *>(p)) U; }
++    template <class U, class... A> void construct(U *p, A &&...a) { ::new (static_cast<void *>(p)) U(static_cast<A &&>(a)...); }
++};
++using BaitMentah = std::vector<uint8_t, AlokasiMentah<uint8_t>>;
++
+ class PS2Memory
+ {
+ public:
+@@ -328,6 +367,7 @@ public:
+     using GifPacketCallback = std::function<void(const uint8_t *, uint32_t)>;
+     void setGifPacketCallback(GifPacketCallback cb) { m_gifPacketCallback = std::move(cb); }
+     void setGifArbiter(GifArbiter *arbiter) { m_gifArbiter = arbiter; }
++    void setIsiGambar(std::function<void(const uint8_t *, uint32_t)> f) { m_isiGambar = std::move(f); }
+ 
+     using Vu1MscalCallback = std::function<void(uint32_t startPC, uint32_t top, uint32_t itop)>;
+     void setVu1MscalCallback(Vu1MscalCallback cb) { m_vu1MscalCallback = std::move(cb); }
+@@ -345,6 +385,7 @@ public:
  
      bool isPath3Masked() const { return m_path3Masked; }
      void flushMaskedPath3Packets(bool drainImmediately = true);
@@ -390,36 +528,55 @@ index 09f3d9c..350801f 100644
  
      void submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool drainImmediately = true, bool path2DirectHl = false);
      void processGIFPacket(uint32_t srcPhysAddr, uint32_t qwCount);
-@@ -421,7 +426,8 @@ public:
+@@ -389,7 +430,7 @@ public:
+     std::atomic<uint64_t> m_vu0CodeGeneration{0};
+     std::atomic<uint64_t> m_vu1CodeGeneration{0};
+     // I/O registers
+-    std::unordered_map<uint32_t, uint32_t> m_ioRegisters;
++    PetaIo m_ioRegisters;
+ 
+     // Registers
+     GSRegisters gs_regs;
+@@ -411,6 +452,7 @@ public:
+ 
+     GifPacketCallback m_gifPacketCallback;
+     GifArbiter *m_gifArbiter = nullptr;
++    std::function<void(const uint8_t *, uint32_t)> m_isiGambar;
+     Vu1MscalCallback m_vu1MscalCallback;
+     Vu1MscntCallback m_vu1MscntCallback;
+ 
+@@ -421,15 +463,55 @@ public:
      bool m_path3Masked = false;
      uint32_t m_vif1PendingPath2ImageQwc = 0u;
      bool m_vif1PendingPath2DirectHl = false;
 -    std::vector<std::vector<uint8_t>> m_path3MaskedFifo;
-+    struct PaketPath3 { std::vector<std::pair<const uint8_t *, uint32_t>> segmen; std::shared_ptr<std::vector<uint8_t>> pemilik; };
++    struct PaketPath3 { std::vector<std::pair<const uint8_t *, uint32_t>> segmen; std::shared_ptr<BaitMentah> pemilik; };
 +    std::deque<PaketPath3> m_path3MaskedFifo;
  
      struct PendingTransfer
      {
-@@ -429,7 +435,39 @@ public:
+         bool fromScratchpad = false;
          uint32_t srcAddr = 0;
          uint32_t qwc = 0;
-         std::vector<uint8_t> chainData;
+-        std::vector<uint8_t> chainData;
++        BaitMentah chainData;
 +        std::vector<std::pair<const uint8_t *, uint32_t>> segmen; // GIF: rantai tanpa salinan; p kosong = n byte berikutnya di chainData
-     };
++    };
 +    // Jalur grafis (VIF1 -> VU1 -> GIF -> register GS) berjalan di thread sendiri, berurutan seperti dikirim game.
 +public:
 +    using Segmen = std::pair<const uint8_t *, uint32_t>;
 +    struct TugasGrafis
 +    {
 +        int jenis = 0; // 0 GIF, 1 VIF1, 2 fungsi
-+        std::vector<uint8_t> data;
++        BaitMentah data;
 +        std::vector<Segmen> segmen;
 +        std::function<void()> fungsi;
-+    };
+     };
 +    void mulaiGrafis();                 // tanpa ini semua tugas dikerjakan langsung di pemanggil
 +    void hentikanGrafis();
-+    void grafisTuntas();                // tunggu semua tugas selesai; tidak berbuat apa-apa di thread grafis sendiri
++    void grafisTuntas(uint32_t sebab = 1u);                // tunggu semua tugas selesai; tidak berbuat apa-apa di thread grafis sendiri
 +    void tugaskan(TugasGrafis &&t);
++    void setelSantai(bool b) { m_santai.store(b, std::memory_order_relaxed); }   // game boleh satu frame di depan thread grafis
 +    uint64_t jumlahTunggu() const { return m_nTunggu; }
 +
 +private:
@@ -435,13 +592,31 @@ index 09f3d9c..350801f 100644
 +    std::thread::id m_grafisId{};
 +    std::atomic<uint32_t> m_tugasSisa{0};
 +    bool m_grafisHenti = false;
++    void batasLag();
++    std::atomic<bool> m_santai{false};
++    uint64_t m_tugasMasuk = 0, m_batasBaru = 0; // hanya thread game
++    std::atomic<uint64_t> m_tugasSelesai{0};
++    bool m_ditunggu = false;                    // di bawah m_tugasKunci
++    bool m_topengBayangan = false, m_bayanganSah = false;
 +    uint64_t m_nTunggu = 0;
-+    std::vector<uint8_t> m_gabung;
++    BaitMentah m_gabung;
      std::vector<PendingTransfer> m_pendingGifTransfers;
      std::vector<PendingTransfer> m_pendingVif0Transfers;
      std::vector<PendingTransfer> m_pendingVif1Transfers;
+diff --git a/ps2xRuntime/include/runtime/ps2_vu1.h b/ps2xRuntime/include/runtime/ps2_vu1.h
+index 67c8184..825ad3c 100644
+--- a/ps2xRuntime/include/runtime/ps2_vu1.h
++++ b/ps2xRuntime/include/runtime/ps2_vu1.h
+@@ -277,6 +277,7 @@ private:
+     void startXgkick(uint32_t qwordAddress);
+ 
+     void resetScheduler();
++    bool m_resetTertunda = false;
+     void commitReadyPipelines();
+     void advanceOneCycle();
+     void advanceTo(uint64_t targetCycle);
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index 2ded06e..c511301 100644
+index 2ded06e..5b3b964 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -10,6 +10,34 @@
@@ -450,7 +625,7 @@ index 2ded06e..c511301 100644
  
 +extern std::atomic<uint64_t> g_kofVsync;
 +bool kofTurbo();
-+void kofTiapVblank(uint8_t *ram, uint64_t vsync);
++bool kofTiapVblank(uint8_t *ram, uint64_t vsync);   // true = pertandingan berlangsung
 +// Jam penjadwal. Dalam mode turbo (simulasi) menunggu berarti memajukan jam ini, bukan tidur.
 +static std::chrono::steady_clock::duration s_kofGeser{};
 +#ifndef SWITCH
@@ -488,7 +663,36 @@ index 2ded06e..c511301 100644
                    EeEvent{EeEventType::VBlankStart, 0, 0});
      publishSnapshot();
  }
-@@ -451,7 +479,7 @@ void EeScheduler::setupCurrentThread(uint32_t stack, uint32_t stackSize, uint32_
+@@ -361,6 +389,13 @@ void EeScheduler::postEvent(EeEvent event)
+     m_eventCv.notify_one();
+ }
+ 
++uint32_t EeScheduler::siklusSampaiPeristiwa(uint32_t batas) const noexcept
++{
++    const uint64_t d = m_nextDeadlineCycle.load(std::memory_order_acquire);
++    if (d == 0u) return batas;
++    return d <= m_eeCycle ? 1u : static_cast<uint32_t>(std::min<uint64_t>(batas, d - m_eeCycle));
++}
++
+ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+ {
+     advanceGuestCycles(cycles);
+@@ -409,7 +444,13 @@ void EeScheduler::advanceGuestCycles(uint32_t cycles) noexcept
+ {
+     const uint64_t elapsed = std::max<uint64_t>(1u, cycles);
+     m_eeCycle += elapsed;
+-    m_pendingEeTimerInterrupts |= m_runtime.memory().advanceEeTimers(elapsed);
++    // Pengatur waktu dan IPU maju per 1024 siklus (3,5 mikrodetik); dulu setiap titik periksa.
++    m_timerTertunda += elapsed;
++    if (m_timerTertunda >= 1024u)
++    {
++        m_pendingEeTimerInterrupts |= m_runtime.memory().advanceEeTimers(m_timerTertunda);
++        m_timerTertunda = 0u;
++    }
+     m_iopPendingEeCycles += elapsed;
+     if (m_pendingEeTimerInterrupts != 0u)
+     {
+@@ -451,7 +492,7 @@ void EeScheduler::setupCurrentThread(uint32_t stack, uint32_t stackSize, uint32_
  int EeScheduler::createThread(const EeThreadCreateParams &params)
  {
      assertExecutor();
@@ -497,7 +701,7 @@ index 2ded06e..c511301 100644
      {
          return KE_ILLEGAL_PRIORITY;
      }
-@@ -517,6 +545,7 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
+@@ -517,6 +558,7 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
          return KE_NOT_DORMANT;
      }
  
@@ -505,7 +709,7 @@ index 2ded06e..c511301 100644
      target->context = R5900Context{};
      target->context.pc = target->entry;
      target->arg = arg;
-@@ -729,7 +758,7 @@ int EeScheduler::cancelWakeup(int id)
+@@ -729,7 +771,7 @@ int EeScheduler::cancelWakeup(int id)
  int EeScheduler::changePriority(int id, int priority, bool interruptSafe, int &oldPriority)
  {
      assertExecutor();
@@ -514,7 +718,7 @@ index 2ded06e..c511301 100644
      {
          return KE_ILLEGAL_PRIORITY;
      }
-@@ -1104,7 +1133,7 @@ int EeScheduler::setAlarm(uint16_t ticks,
+@@ -1104,7 +1146,7 @@ int EeScheduler::setAlarm(uint16_t ticks,
      m_alarms.emplace(id, EeAlarm{id, ticks, handler, argument, gp, sp});
      const uint64_t tickCount = ticks == 0u ? 1u : static_cast<uint64_t>(ticks);
      scheduleEvent(m_eeCycle + tickCount * kAlarmTickCycles,
@@ -523,14 +727,14 @@ index 2ded06e..c511301 100644
                    EeEvent{EeEventType::Alarm, static_cast<uint32_t>(id), 0});
      return id;
  }
-@@ -1358,6 +1387,20 @@ uint32_t EeScheduler::setGsVSyncCallback(uint32_t callback, uint32_t gp, uint32_
+@@ -1358,6 +1400,20 @@ uint32_t EeScheduler::setGsVSyncCallback(uint32_t callback, uint32_t gp, uint32_
  
  void EeScheduler::completeVSync(uint64_t tick)
  {
 +    g_kofVsync.store(tick, std::memory_order_relaxed);
 +    m_runtime.tampilVsync();
 +    if (m_rdram)
-+        kofTiapVblank(m_rdram, tick);
++        m_runtime.memory().setelSantai(kofTiapVblank(m_rdram, tick));
 +    static const bool kofDaftar = std::getenv("KOF_THREAD") != nullptr;
 +    if (kofDaftar && tick % 60u == 0u)
 +    {
@@ -544,7 +748,7 @@ index 2ded06e..c511301 100644
      assertExecutor();
      std::vector<int> completed;
      for (const auto &[id, candidate] : m_threads)
-@@ -1668,6 +1711,7 @@ void EeScheduler::makeRunning(GuestThread &item)
+@@ -1668,6 +1724,7 @@ void EeScheduler::makeRunning(GuestThread &item)
  
  void EeScheduler::makeDormant(GuestThread &item)
  {
@@ -552,7 +756,7 @@ index 2ded06e..c511301 100644
      removeReady(item);
      removeFromWaitObject(item);
      item.status = EeThreadStatus::Dormant;
-@@ -1809,7 +1853,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1809,7 +1866,7 @@ void EeScheduler::processDueDeadlines()
          std::chrono::steady_clock::time_point pacingDeadline{};
          {
              std::unique_lock lock(m_eventMutex);
@@ -561,7 +765,7 @@ index 2ded06e..c511301 100644
              for (const ScheduledEvent &item : m_deadlines)
              {
                  if (item.deadlineCycle <= m_eeCycle &&
-@@ -1828,7 +1872,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1828,7 +1885,7 @@ void EeScheduler::processDueDeadlines()
  
              if (now < pacingDeadline)
              {
@@ -570,7 +774,7 @@ index 2ded06e..c511301 100644
                                       { return !m_events.empty() ||
                                                m_stopRequested.load(std::memory_order_acquire); });
                  if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
-@@ -1838,7 +1882,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1838,7 +1895,7 @@ void EeScheduler::processDueDeadlines()
                  }
              }
  
@@ -579,7 +783,7 @@ index 2ded06e..c511301 100644
              auto firstFuture = std::partition(m_deadlines.begin(), m_deadlines.end(),
                                                [this, pacedNow](const ScheduledEvent &item)
                                                { return item.deadlineCycle <= m_eeCycle &&
-@@ -1879,7 +1923,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1879,7 +1936,7 @@ void EeScheduler::processDueDeadlines()
                  // time) is re-anchored to now. Chaining from the missed deadline would leave a
                  // backlog of past deadlines that fire back-to-back once the load drops, running
                  // the game faster than real time until the debt is repaid.
@@ -588,7 +792,7 @@ index 2ded06e..c511301 100644
                  const auto hostBase = (now - scheduled.hostDeadline > kVBlankPeriod) ? now : scheduled.hostDeadline;
                  scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
                                hostBase + kVBlankDuration,
-@@ -2062,7 +2106,7 @@ void EeScheduler::waitForEvent()
+@@ -2062,7 +2119,7 @@ void EeScheduler::waitForEvent()
      }
      if (hasTimerDeadline)
      {
@@ -597,7 +801,7 @@ index 2ded06e..c511301 100644
          if (timerHostDeadline < hostDeadline)
          {
              deadlineCycle = m_eeCycle + timerCycles;
-@@ -2070,7 +2114,7 @@ void EeScheduler::waitForEvent()
+@@ -2070,7 +2127,7 @@ void EeScheduler::waitForEvent()
          }
      }
  
@@ -727,7 +931,7 @@ index 010bda4..ef8ca49 100644
      {
          SubmitNow(batch);
 diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
-index 9281d5f..5850841 100644
+index 9281d5f..b4f819f 100644
 --- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 @@ -524,6 +524,12 @@ GSPresentationRequest GS::buildPresentationRequestUnlocked() const
@@ -743,7 +947,17 @@ index 9281d5f..5850841 100644
  void GS::latchHostPresentationFrame()
  {
      GSPresentationRequest request{};
-@@ -1068,6 +1074,45 @@ void GS::writeRegister(uint8_t regAddr, uint64_t value)
+@@ -731,7 +737,8 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+             uint32_t imageBytes = nloop * 16;
+             if (offset + imageBytes > sizeBytes)
+                 imageBytes = sizeBytes - offset;
+-            processImageData(data + offset, imageBytes);
++            if (imageBytes != 0u)
++                processImageData(data + offset, imageBytes);
+             offset += imageBytes;
+         }
+     }
+@@ -1068,6 +1075,45 @@ void GS::writeRegister(uint8_t regAddr, uint64_t value)
  
  void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
  {
@@ -789,7 +1003,7 @@ index 9281d5f..5850841 100644
      const bool interestingReg =
          regAddr == GS_REG_PRIM ||
          regAddr == GS_REG_RGBAQ ||
-@@ -1527,6 +1572,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+@@ -1527,6 +1573,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
  
  void GS::vertexKick(bool drawing)
  {
@@ -797,7 +1011,7 @@ index 9281d5f..5850841 100644
      ++m_vtxCount;
      ++m_vtxIndex;
  
-@@ -1573,7 +1619,22 @@ void GS::vertexKick(bool drawing)
+@@ -1573,7 +1620,22 @@ void GS::vertexKick(bool drawing)
      if (m_vtxCount < needed)
          return;
  
@@ -821,7 +1035,7 @@ index 9281d5f..5850841 100644
      {
          GSPrimitiveBatch batch = buildDrawBatch(needed);
          updatePreferredDisplaySourceForDraw(batch);
-@@ -1596,6 +1657,8 @@ void GS::vertexKick(bool drawing)
+@@ -1596,6 +1658,8 @@ void GS::vertexKick(bool drawing)
      case GS_PRIM_TRISTRIP:
          m_vtxQueue[0] = m_vtxQueue[1];
          m_vtxQueue[1] = m_vtxQueue[2];
@@ -830,7 +1044,20 @@ index 9281d5f..5850841 100644
          m_vtxCount = 2;
          break;
      case GS_PRIM_TRIFAN:
-@@ -1659,6 +1722,9 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
+@@ -1608,6 +1672,12 @@ void GS::vertexKick(bool drawing)
+     }
+ }
+ 
++void GS::isiGambar(const uint8_t *data, uint32_t sizeBytes)
++{
++    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
++    processImageData(data, sizeBytes);
++}
++
+ void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
+ {
+     if (m_backend)
+@@ -1659,6 +1729,9 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
      }
  
      m_backend = std::move(backend);
@@ -856,10 +1083,18 @@ index 70af41d..bf9b23e 100644
      const size_t read = m_readIndex.load(std::memory_order_acquire);
      const size_t free = m_capacity - 1u - (write + m_capacity - read) % m_capacity;
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index 95f0c19..838f4fb 100644
+index 95f0c19..55aa35c 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -251,7 +251,7 @@ PS2Memory::~PS2Memory()
+@@ -9,6 +9,7 @@
+ #include <algorithm>
+ #include <string>
+ #include <vector>
++extern std::atomic<uint64_t> g_kofVsync;
+ 
+ namespace
+ {
+@@ -251,7 +252,7 @@ PS2Memory::~PS2Memory()
  {
      if (m_rdram)
      {
@@ -868,7 +1103,7 @@ index 95f0c19..838f4fb 100644
          m_rdram = nullptr;
      }
  
-@@ -300,7 +300,7 @@ bool PS2Memory::initialize(size_t ramSize)
+@@ -300,7 +301,7 @@ bool PS2Memory::initialize(size_t ramSize)
  {
      auto cleanup = [this]()
      {
@@ -877,7 +1112,7 @@ index 95f0c19..838f4fb 100644
          delete[] m_scratchpad;
          delete[] iop_ram;
          delete[] m_gsVRAM;
-@@ -339,7 +339,7 @@ bool PS2Memory::initialize(size_t ramSize)
+@@ -339,7 +340,7 @@ bool PS2Memory::initialize(size_t ramSize)
      try
      {
          // Allocate main RAM
@@ -886,56 +1121,150 @@ index 95f0c19..838f4fb 100644
          std::memset(m_rdram, 0, ramSize);
  
          // Allocate scratchpad
-@@ -569,6 +569,8 @@ const uint8_t *PS2Memory::mapVuMemory(uint32_t physAddr, uint32_t size, uint32_t
+@@ -407,6 +408,17 @@ void PS2Memory::resetEeTimers() noexcept
+     m_eeTimers = {};
+ }
+ 
++static inline void rantaiTambah(BaitMentah &v, const uint8_t *p, size_t n)
++{
++    const size_t a = v.size();
++    if (a + n > v.capacity()) v.reserve(std::max<size_t>(a + n, v.capacity() * 2u));
++    v.resize(a + n);
++    uint8_t *d = v.data() + a;
++    if (n > 512u) { std::memcpy(d, p, n); return; }
++    for (; n >= 16u; n -= 16u, d += 16, p += 16) std::memcpy(d, p, 16);      // satu muat/simpan vektor per 16 bait
++    if (n) std::memcpy(d, p, n);
++}
++
+ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+ {
+     if (eeCycles == 0u)
+@@ -569,6 +581,8 @@ const uint8_t *PS2Memory::mapVuMemory(uint32_t physAddr, uint32_t size, uint32_t
      {
          return ptr;
      }
 +    if (physAddr >= PS2_VU1_CODE_BASE && physAddr < PS2_VU1_DATA_BASE + PS2_VU1_DATA_SIZE)
-+        const_cast<PS2Memory *>(this)->grafisTuntas();
++        const_cast<PS2Memory *>(this)->grafisTuntas(2u);
      if (const uint8_t *ptr = mapRange(PS2_VU1_CODE_BASE, PS2_VU1_CODE_SIZE, m_vu1Code))
      {
          return ptr;
-@@ -1158,6 +1160,8 @@ void PS2Memory::write128(uint32_t address, __m128i value)
+@@ -1108,7 +1122,20 @@ void PS2Memory::write128(uint32_t address, __m128i value)
+     {
+         alignas(16) uint8_t fifoData[16];
+         _mm_storeu_si128(reinterpret_cast<__m128i *>(fifoData), value);
+-        processVIF1Data(fifoData, sizeof(fifoData));
++        for (unsigned i = 0; i < 16u; i += 4u)
++        {
++            uint32_t kode;
++            std::memcpy(&kode, fifoData + i, 4);
++            if ((kode >> 24 & 0x7Fu) == 0x06u) // MSKPATH3: keadaan yang segera dibaca game lewat GIF_STAT
++            {
++                m_topengBayangan = (kode & 0x8000u) != 0u;
++                m_bayanganSah = true;
++            }
++        }
++        TugasGrafis t = ambilWadah();
++        t.jenis = 1;
++        t.data.assign(fifoData, fifoData + sizeof(fifoData));
++        tugaskan(std::move(t));
+         return;
+     }
+     if (!scratch && physAddr == 0x10007010u) // IPU_in_FIFO
+@@ -1158,6 +1185,11 @@ void PS2Memory::write128(uint32_t address, __m128i value)
  
  bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
  {
 +    if ((address >= 0x10003C00u && address < 0x10003D00u) || (address >= 0x10003000u && address < 0x10003100u) || (address >= 0x10005000u && address < 0x10005010u))
-+        grafisTuntas();
++    {
++        if (!(m_santai.load(std::memory_order_relaxed) && address == 0x10003010u)) // GIF_MODE hanya dicerminkan ke GIF_STAT
++            grafisTuntas(address | 1u);
++    }
      size_t timerIndex = 0u;
      uint32_t timerOffset = 0u;
      if (decodeEeTimerRegister(address, timerIndex, timerOffset))
-@@ -1365,8 +1369,11 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1365,10 +1397,14 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                      uint32_t asr1 = ps2DmacAddressToEe(m_ioRegisters[channelBase + 0x50]);
                      uint32_t asp = (chcr >> 4) & 0x3u;
                      const bool tieEnabled = (chcr & (1u << 7)) != 0u;
 -                    const int kMaxChainTags = 4096;
 -                    std::vector<uint8_t> chainBuf;
+-
+-                    auto appendData = [&](uint32_t srcAddr, uint32_t qwCount)
 +                    const int kMaxChainTags = 1 << 20;   // hanya penjaga rantai berputar; adegan ramai memakai >4096 tag
 +                    TugasGrafis wadah = ambilWadah();
-+                    std::vector<uint8_t> &chainBuf = wadah.data;
++                    BaitMentah &chainBuf = wadah.data;
++                    if (channelBase == 0x10009000u && chainBuf.capacity() < (4u << 20)) chainBuf.reserve(4u << 20);
 +                    std::vector<Segmen> &segmen = wadah.segmen;
 +                    const bool rantaiGif = channelBase == 0x1000A000u;
- 
-                     auto appendData = [&](uint32_t srcAddr, uint32_t qwCount)
++
++                    auto appendData = [&](uint32_t srcAddr, uint32_t qwCount, bool rujukan)
                      {
-@@ -1397,7 +1404,15 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                         const uint64_t bytes64 = static_cast<uint64_t>(qwCount) * 16ull;
+                         uint32_t bytes = (bytes64 > 0xFFFFFFFFull) ? 0xFFFFFFFFu : static_cast<uint32_t>(bytes64);
+@@ -1397,7 +1433,43 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                                  chunk = maxSz2 - src;
                              if (chunk == 0)
                                  break;
 -                            chainBuf.insert(chainBuf.end(), base2 + src, base2 + src + chunk);
 +                            static const bool salin = std::getenv("KOF_SALIN") != nullptr;
-+                            if (rantaiGif && !scratch && !salin && chunk >= 4096u)
-+                                segmen.emplace_back(base2 + src, chunk); // tekstur: dirujuk langsung dari RAM tamu
++                            if (rantaiGif && rujukan && !scratch && !salin && chunk >= 4096u)
++                            {
++                                // Kepala paket (alamat VRAM tujuan) ditulis ulang game tiap frame, jadi disalin.
++                                // Isi teksturnya tetap: dirujuk langsung dari RAM tamu.
++                                const uint8_t *d = base2 + src;
++                                uint32_t awal = 0u, pos = 0u;
++                                while (pos + 16u <= chunk)
++                                {
++                                    uint64_t tag;
++                                    std::memcpy(&tag, d + pos, 8);
++                                    const uint32_t nloop = tag & 0x7FFFu, flg = (tag >> 58) & 3u, r = (tag >> 60) & 15u, nreg = r ? r : 16u;
++                                    const uint64_t isi = flg == 0u ? uint64_t(nloop) * nreg * 16u : flg == 1u ? ((uint64_t(nloop) * nreg + 1u) & ~1ull) * 8u : uint64_t(nloop) * 16u;
++                                    pos += 16u;
++                                    if (pos + isi > chunk)
++                                        break;
++                                    if (flg >= 2u && isi >= 2048u)
++                                    {
++                                        rantaiTambah(chainBuf, d + awal, pos - awal);
++                                        segmen.emplace_back(nullptr, pos - awal);
++                                        segmen.emplace_back(d + pos, static_cast<uint32_t>(isi));
++                                        awal = pos + static_cast<uint32_t>(isi);
++                                    }
++                                    pos += static_cast<uint32_t>(isi);
++                                }
++                                if (awal < chunk)
++                                {
++                                    rantaiTambah(chainBuf, d + awal, chunk - awal);
++                                    segmen.emplace_back(nullptr, chunk - awal);
++                                }
++                            }
 +                            else
 +                            {
-+                                chainBuf.insert(chainBuf.end(), base2 + src, base2 + src + chunk);
++                                rantaiTambah(chainBuf, base2 + src, chunk);
 +                                if (rantaiGif)
 +                                    segmen.emplace_back(nullptr, chunk);
 +                            }
                              bytes -= chunk;
                              src += chunk;
                          }
-@@ -1565,9 +1580,10 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1416,7 +1488,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+ 
+                         // CHCR.TTE sends the DMAtag's upper 64 bits to the channel before
+                         // the tag payload. VIF chains use those bytes for two VIFcodes.
+-                        chainBuf.insert(chainBuf.end(), localBase + tagPhys + 8u, localBase + tagPhys + 16u);
++                        rantaiTambah(chainBuf, localBase + tagPhys + 8u, 8u);
+                     };
+ 
+                     const bool isVifChannel =
+@@ -1549,7 +1621,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                             appendVifTagData(currentTagAddr);
+ 
+                         if (hasPayload)
+-                            appendData(dataAddr, tagQwc);
++                            appendData(dataAddr, tagQwc, id == 0u || id == 3u || id == 4u); // CNT/NEXT/CALL/RET/END: data di dalam daftar, ditulis ulang game frame berikutnya
+                         if (irq && tieEnabled)
+                             endChain = true;
+                         if (endChain)
+@@ -1565,9 +1637,10 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                      chcr = (chcr & 0x0000FFFFu) | (lastTagUpper << 16);
                      m_ioRegisters[channelBase + 0x00] = chcr;
  
@@ -947,7 +1276,15 @@ index 95f0c19..838f4fb 100644
                          pt.fromScratchpad = false;
                          pt.srcAddr = 0;
                          pt.qwc = 0;
-@@ -2019,7 +2035,7 @@ void PS2Memory::processPendingTransfers()
+@@ -1579,6 +1652,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                         else if (channelBase == 0x10009000u)
+                         {
+                             m_pendingVif1Transfers.push_back(std::move(pt));
++                            m_bayanganSah = false;
+                         }
+                         else if (channelBase == 0x10008000u)
+                         {
+@@ -2019,7 +2093,7 @@ void PS2Memory::processPendingTransfers()
      uint32_t observedGifQwc = 0u;
      for (const auto &transfer : m_pendingGifTransfers)
      {
@@ -956,7 +1293,7 @@ index 95f0c19..838f4fb 100644
                                           ? (transfer.chainData.size() / 16u)
                                           : transfer.qwc;
          observedGifQwc = static_cast<uint32_t>(std::min<uint64_t>(16u, static_cast<uint64_t>(observedGifQwc) + transferQwc));
-@@ -2035,11 +2051,17 @@ void PS2Memory::processPendingTransfers()
+@@ -2035,11 +2109,17 @@ void PS2Memory::processPendingTransfers()
      for (size_t idx = 0; idx < m_pendingGifTransfers.size(); ++idx)
      {
          auto &p = m_pendingGifTransfers[idx];
@@ -976,25 +1313,25 @@ index 95f0c19..838f4fb 100644
          }
          else if (p.qwc > 0)
          {
-@@ -2068,7 +2090,7 @@ void PS2Memory::processPendingTransfers()
+@@ -2068,7 +2148,7 @@ void PS2Memory::processPendingTransfers()
                          break;
                      m_seenGifCopy = true;
                      m_gifCopyCount.fetch_add(1, std::memory_order_relaxed);
 -                    submitGifPacket(GifPathId::Path3, m_scratchpad + srcPhys, chunk, false);
-+                    tugaskan({0, std::vector<uint8_t>(m_scratchpad + srcPhys, m_scratchpad + srcPhys + chunk), {Segmen{nullptr, chunk}}, {}});
++                    tugaskan({0, BaitMentah(m_scratchpad + srcPhys, m_scratchpad + srcPhys + chunk), {Segmen{nullptr, chunk}}, {}});
                      bytesLeft -= chunk;
                      srcPhys += chunk;
                  }
-@@ -2087,7 +2109,7 @@ void PS2Memory::processPendingTransfers()
+@@ -2087,7 +2167,7 @@ void PS2Memory::processPendingTransfers()
                          break;
                      m_seenGifCopy = true;
                      m_gifCopyCount.fetch_add(1, std::memory_order_relaxed);
 -                    submitGifPacket(GifPathId::Path3, m_rdram + srcPhys, chunk, false);
-+                    tugaskan({0, std::vector<uint8_t>(m_rdram + srcPhys, m_rdram + srcPhys + chunk), {Segmen{nullptr, chunk}}, {}});
++                    tugaskan({0, BaitMentah(m_rdram + srcPhys, m_rdram + srcPhys + chunk), {Segmen{nullptr, chunk}}, {}});
                      bytesLeft -= chunk;
                      srcPhys += chunk;
                  }
-@@ -2159,7 +2181,10 @@ void PS2Memory::processPendingTransfers()
+@@ -2159,7 +2239,10 @@ void PS2Memory::processPendingTransfers()
      {
          if (!p.chainData.empty())
          {
@@ -1006,25 +1343,25 @@ index 95f0c19..838f4fb 100644
          }
          else if (p.qwc > 0)
          {
-@@ -2186,7 +2211,7 @@ void PS2Memory::processPendingTransfers()
+@@ -2186,7 +2269,7 @@ void PS2Memory::processPendingTransfers()
                          chunk = PS2_SCRATCHPAD_SIZE - srcPhys;
                      if (chunk == 0)
                          break;
 -                    processVIF1Data(m_scratchpad + srcPhys, chunk);
-+                    tugaskan({1, std::vector<uint8_t>(m_scratchpad + srcPhys, m_scratchpad + srcPhys + chunk), {}, {}});
++                    tugaskan({1, BaitMentah(m_scratchpad + srcPhys, m_scratchpad + srcPhys + chunk), {}, {}});
                      bytesLeft -= chunk;
                      srcPhys += chunk;
                  }
-@@ -2203,7 +2228,7 @@ void PS2Memory::processPendingTransfers()
+@@ -2203,7 +2286,7 @@ void PS2Memory::processPendingTransfers()
                          chunk = PS2_RAM_SIZE - srcPhys;
                      if (chunk == 0)
                          break;
 -                    processVIF1Data(srcPhys, chunk);
-+                    tugaskan({1, std::vector<uint8_t>(m_rdram + srcPhys, m_rdram + srcPhys + chunk), {}, {}});
++                    tugaskan({1, BaitMentah(m_rdram + srcPhys, m_rdram + srcPhys + chunk), {}, {}});
                      bytesLeft -= chunk;
                      srcPhys += chunk;
                  }
-@@ -2212,9 +2237,6 @@ void PS2Memory::processPendingTransfers()
+@@ -2212,9 +2295,6 @@ void PS2Memory::processPendingTransfers()
      }
      m_pendingVif1Transfers.clear();
  
@@ -1034,7 +1371,7 @@ index 95f0c19..838f4fb 100644
      static constexpr uint32_t GIF_CHANNEL = 0x1000A000;
      static constexpr uint32_t VIF0_CHANNEL = 0x10008000;
      static constexpr uint32_t VIF1_CHANNEL = 0x10009000;
-@@ -2272,52 +2294,252 @@ std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
+@@ -2272,52 +2352,313 @@ std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
      return causes;
  }
  
@@ -1069,11 +1406,38 @@ index 95f0c19..838f4fb 100644
      };
 -
 -    for (const auto &packet : m_path3MaskedFifo)
-+    size_t mulai = 0;
-+    while (mulai < s.size())
++    // Sisa isi IMAGE bila potongan berakhir tepat di belakang tagnya (0 = tidak).
++    auto sisaGambar = [](const uint8_t *d, uint32_t n) -> uint32_t
      {
 -        if (packet.size() >= 16u)
 -            emit(packet.data(), static_cast<uint32_t>(packet.size()));
++        uint64_t pos = 0u;
++        while (pos + 16u <= n)
++        {
++            uint64_t tag;
++            std::memcpy(&tag, d + pos, 8);
++            const uint32_t nloop = tag & 0x7FFFu, flg = (tag >> 58) & 3u, r = (tag >> 60) & 15u, nreg = r ? r : 16u;
++            pos += 16u;
++            if (pos == n && flg >= 2u)
++                return nloop * 16u;
++            pos += flg == 0u ? uint64_t(nloop) * nreg * 16u : flg == 1u ? ((uint64_t(nloop) * nreg + 1u) & ~1ull) * 8u : uint64_t(nloop) * 16u;
++        }
++        return 0u;
++    };
++    size_t mulai = 0;
++    while (mulai < s.size())
++    {
++        if (m_isiGambar && mulai + 1 < s.size() && s[mulai].second <= 4096u)
++        {
++            const uint32_t isi = sisaGambar(s[mulai].first, s[mulai].second);
++            if (isi != 0u && isi == s[mulai + 1].second)
++            {
++                kirim(s[mulai].first, s[mulai].second);
++                m_isiGambar(s[mulai + 1].first, isi);
++                mulai += 2;
++                continue;
++            }
++        }
 +        if (utuh(s[mulai].first, s[mulai].second))
 +        {
 +            kirim(s[mulai].first, s[mulai].second);
@@ -1085,7 +1449,7 @@ index 95f0c19..838f4fb 100644
 +        size_t i = mulai;
 +        do
 +        {
-+            m_gabung.insert(m_gabung.end(), s[i].first, s[i].first + s[i].second);
++            rantaiTambah(m_gabung, s[i].first, s[i].second);
 +            ++i;
 +        } while (i < s.size() && !utuh(m_gabung.data(), static_cast<uint32_t>(m_gabung.size())));
 +        kirim(m_gabung.data(), static_cast<uint32_t>(m_gabung.size()));
@@ -1134,20 +1498,20 @@ index 95f0c19..838f4fb 100644
 +            o += s.second;
 +        }
 +    if (!m_path3Masked)
-     {
--        if (m_path3Masked)
++    {
 +        flushMaskedPath3Packets();
 +        kirimSegmen(t.segmen);
 +        return;
 +    }
 +    // Topeng berlaku di batas EOP: simpan per paket supaya tiap pembukaan melepas satu paket saja.
-+    auto pemilik = std::make_shared<std::vector<uint8_t>>(std::move(t.data)); // alamat isi vector tidak berubah saat dipindah
++    auto pemilik = std::make_shared<BaitMentah>(std::move(t.data)); // alamat isi vector tidak berubah saat dipindah
 +    PaketPath3 paket;
 +    paket.pemilik = pemilik;
 +    uint64_t lompat = 0u; // sisa isi tag yang melintasi potongan
 +    bool eop = false, berisi = false;
 +    for (const Segmen &s : t.segmen)
-+    {
+     {
+-        if (m_path3Masked)
 +        uint64_t pos = 0u, awal = 0u;
 +        while (pos < s.second)
          {
@@ -1193,7 +1557,7 @@ index 95f0c19..838f4fb 100644
 +        return;
 +    if (pathId == GifPathId::Path3)
 +    {
-+        grafisTuntas();
++        grafisTuntas(3u);
 +        TugasGrafis t;
 +        t.data.assign(data, data + sizeBytes);
 +        t.segmen.emplace_back(nullptr, sizeBytes);
@@ -1239,20 +1603,51 @@ index 95f0c19..838f4fb 100644
 +    }
 +    std::lock_guard<std::mutex> l(m_tugasKunci);
 +    m_tugasSisa.fetch_add(1, std::memory_order_relaxed);
++    ++m_tugasMasuk;
 +    m_tugas.push_back(std::move(t));
 +    if (m_tugas.size() == 1)
 +        m_tugasAda.notify_one();
 +}
- 
--    if (m_gifArbiter && drainImmediately)
--        m_gifArbiter->drain();
-+void PS2Memory::grafisTuntas()
++
++void PS2Memory::batasLag()
++{
++    if (m_tugasMasuk == m_batasBaru)
++        return; // belum ada kiriman baru sejak sinkronisasi terakhir
++    const uint64_t sampai = m_batasBaru;
++    m_batasBaru = m_tugasMasuk;
++    if (m_tugasSelesai.load(std::memory_order_acquire) >= sampai)
++        return;
++    std::unique_lock<std::mutex> l(m_tugasKunci);
++    m_ditunggu = true;
++    m_tugasHabis.wait(l, [&] { return m_tugasSelesai.load(std::memory_order_acquire) >= sampai; });
++    m_ditunggu = false;
++}
++
++void PS2Memory::grafisTuntas(uint32_t sebab)
 +{
 +    if (m_tugasSisa.load(std::memory_order_acquire) == 0u || std::this_thread::get_id() == m_grafisId)
 +        return;
 +    ++m_nTunggu;
++#ifndef SWITCH
++    // KOF_TUNGGU=1 : catat register/alasan mana yang membuat utas game menunggu utas grafis
++    static const bool catat = std::getenv("KOF_TUNGGU") != nullptr;
++    struct Rekap { std::unordered_map<uint32_t, std::pair<uint64_t, double>> m; };
++    static Rekap rekap;
++    const auto t0 = std::chrono::steady_clock::now();
++#endif
 +    std::unique_lock<std::mutex> l(m_tugasKunci);
 +    m_tugasHabis.wait(l, [this] { return m_tugasSisa.load(std::memory_order_acquire) == 0u; });
++#ifndef SWITCH
++    if (catat)
++    {
++        auto &r = rekap.m[sebab];
++        ++r.first;
++        static uint64_t n = 0;
++        if (++n % 300u == 0u)
++            for (auto &[k, v] : rekap.m) std::fprintf(stderr, "[tunggu] n %llu alasan %x: %llu kali, %.1f ms\n", (unsigned long long)n, k, (unsigned long long)v.first, v.second * 1000);
++        r.second += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
++    }
++#endif
 +}
 +
 +extern void (*g_utasMulai)(const char *);
@@ -1286,7 +1681,8 @@ index 95f0c19..838f4fb 100644
 +            l.lock();
 +            if (m_wadah.size() < 32u && t.data.capacity() != 0u)
 +                m_wadah.push_back(std::move(t));
-+            if (m_tugasSisa.fetch_sub(1, std::memory_order_acq_rel) == 1u)
++            m_tugasSelesai.fetch_add(1, std::memory_order_release);
++            if (m_tugasSisa.fetch_sub(1, std::memory_order_acq_rel) == 1u || m_ditunggu)
 +                m_tugasHabis.notify_all();
 +        } });
 +    while (true)
@@ -1296,7 +1692,9 @@ index 95f0c19..838f4fb 100644
 +            break;
 +    }
 +}
-+
+ 
+-    if (m_gifArbiter && drainImmediately)
+-        m_gifArbiter->drain();
 +void PS2Memory::hentikanGrafis()
 +{
 +    if (!m_grafis.joinable())
@@ -1311,7 +1709,7 @@ index 95f0c19..838f4fb 100644
  }
  
  void PS2Memory::processGIFPacket(uint32_t srcPhysAddr, uint32_t qwCount)
-@@ -2360,7 +2582,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
+@@ -2360,7 +2701,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
      static constexpr uint32_t D_STAT = 0x1000E010u;
      static constexpr uint32_t D_CTRL = 0x1000E000u;
  
@@ -1320,7 +1718,7 @@ index 95f0c19..838f4fb 100644
          return false;
      if (m_gifArbiter && !m_gifArbiter->empty())
          return false;
-@@ -2556,7 +2778,7 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
+@@ -2556,7 +2897,7 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
      static constexpr uint32_t D_STAT = 0x1000E010u;
      static constexpr uint32_t D_CTRL = 0x1000E000u;
  
@@ -1329,23 +1727,57 @@ index 95f0c19..838f4fb 100644
          return false;
      if (m_gifArbiter && !m_gifArbiter->empty())
          return false;
-@@ -2639,6 +2861,8 @@ int PS2Memory::pollDmaRegisters()
+@@ -2639,6 +2980,23 @@ int PS2Memory::pollDmaRegisters()
  
  uint32_t PS2Memory::readIORegister(uint32_t address)
  {
++    bool bayangan = false;
 +    if ((address >= 0x10003C00u && address < 0x10003D00u) || (address >= 0x10003000u && address < 0x10003100u))
-+        grafisTuntas();
++    {
++        // Sinkronisasi per frame game (0x14A770) membaca VIF1_STAT lalu GIF_STAT sebelum mengirim daftar baru. Saat
++        // santai, cukup daftar frame sebelum yang lalu yang sudah tuntas: game dan grafis berjalan bersamaan.
++        const bool santai = m_santai.load(std::memory_order_relaxed);
++        if (santai && address == 0x10003C00u)
++        {
++            batasLag();
++            m_bayanganSah = true; // GIF_STAT berikutnya di putaran ini hanya diperiksa APATH-nya
++            return 0u;
++        }
++        if (!(santai && address == 0x10003020u && m_bayanganSah))
++            grafisTuntas(address);
++        else
++            bayangan = true;
++    }
      size_t timerIndex = 0u;
      uint32_t timerOffset = 0u;
      if (decodeEeTimerRegister(address, timerIndex, timerOffset))
+@@ -2698,7 +3056,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+         // effective PATH3 mask controlled by the VIF1 MSKPATH3 command.
+         stat = (stat & ~0xFu) |
+                (mode & 0x1u) |
+-               (m_path3Masked ? 0x2u : 0u) |
++               ((bayangan ? m_topengBayangan : m_path3Masked) ? 0x2u : 0u) |
+                (mode & 0x4u) |
+                (ctrl & 0x8u);
+         return stat;
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..94dc480 100644
+index e60e0ba..32656b8 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -752,42 +752,13 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -577,6 +577,7 @@ PS2Runtime::PS2Runtime()
+ 
+     m_loadedModules.clear();
+     m_guestHeapBlocks.clear();
++    std::fill(std::begin(m_guestHeapPetunjuk), std::end(m_guestHeapPetunjuk), 0u);
+     m_guestHeapBase = kGuestHeapDefaultBase;
+     m_guestHeapEnd = kGuestHeapDefaultBase;
+     m_guestHeapLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
+@@ -752,42 +753,15 @@ bool PS2Runtime::syncCoreSubsystems()
      m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
                                      { m_gs.processGIFPacket(data, size); });
      m_memory.setGifArbiter(&m_gifArbiter);
++    m_memory.setIsiGambar([this](const uint8_t *data, uint32_t size)
++                          { m_gs.isiGambar(data, size); });
 +    // Dijalankan di thread grafis: tidak boleh menyentuh konteks EE (bit D/T VU1 tidak dipakai game rilis).
      m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
 -                                 {
@@ -1390,7 +1822,7 @@ index e60e0ba..94dc480 100644
      resetIop();
      m_vu0.reset();
      m_vu1.reset();
-@@ -1056,8 +1027,10 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+@@ -1056,8 +1030,10 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
      {
          std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
          const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
@@ -1403,7 +1835,7 @@ index e60e0ba..94dc480 100644
      }
  
      LoadedModule module;
-@@ -1295,6 +1268,12 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
+@@ -1295,6 +1271,12 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
      const uint32_t s1 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[17], 0));
      const uint32_t v0 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[2], 0));
      const uint32_t v1 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[3], 0));
@@ -1416,7 +1848,7 @@ index e60e0ba..94dc480 100644
  
      auto readGuestU32At = [rdram](uint32_t addr, uint32_t &out) -> bool
      {
-@@ -1492,11 +1471,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1492,11 +1474,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
          return false;
      }
  
@@ -1429,7 +1861,126 @@ index e60e0ba..94dc480 100644
      return ctx->pc == fallthroughPc;
  }
  
-@@ -2440,11 +2415,38 @@ void PS2Runtime::initializeEeKernelState(uint8_t *rdram)
+@@ -1773,14 +1751,10 @@ void PS2Runtime::ensureGuestHeapInitializedLocked()
+ int32_t PS2Runtime::findGuestHeapBlockIndexLocked(uint32_t guestAddr) const
+ {
+     const uint32_t normalizedAddr = guestAddr & PS2_RAM_MASK;
+-    for (size_t i = 0; i < m_guestHeapBlocks.size(); ++i)
+-    {
+-        const GuestHeapBlock &block = m_guestHeapBlocks[i];
+-        if (!block.free && block.addr == normalizedAddr)
+-        {
+-            return static_cast<int32_t>(i);
+-        }
+-    }
++    const auto it = std::lower_bound(m_guestHeapBlocks.begin(), m_guestHeapBlocks.end(), normalizedAddr,
++                                     [](const GuestHeapBlock &b, uint32_t a) { return b.addr < a; });
++    if (it != m_guestHeapBlocks.end() && it->addr == normalizedAddr && !it->free)
++        return static_cast<int32_t>(it - m_guestHeapBlocks.begin());
+     return -1;
+ }
+ 
+@@ -1803,13 +1777,23 @@ uint32_t PS2Runtime::allocateGuestBlockLocked(uint32_t size, uint32_t alignment)
+         return 0u;
+     }
+ 
+-    for (size_t i = 0; i < m_guestHeapBlocks.size(); ++i)
++    // Tetap "blok pertama yang muat", tetapi pencarian mulai dari petunjuk, bukan dari awal daftar.
++    const uint32_t kelas = 31u - static_cast<uint32_t>(__builtin_clz(allocSize));
++    const auto awal = std::lower_bound(m_guestHeapBlocks.begin(), m_guestHeapBlocks.end(), m_guestHeapPetunjuk[kelas],
++                                       [](const GuestHeapBlock &b, uint32_t a) { return b.addr < a; });
++    bool dicatat = false;
++    for (size_t i = static_cast<size_t>(awal - m_guestHeapBlocks.begin()); i < m_guestHeapBlocks.size(); ++i)
+     {
+         const GuestHeapBlock block = m_guestHeapBlocks[i];
+         if (!block.free)
+         {
+             continue;
+         }
++        if (block.size >= (1u << kelas) && !dicatat)
++        {
++            dicatat = true;
++            m_guestHeapPetunjuk[kelas] = block.addr;
++        }
+ 
+         const uint64_t blockStart = block.addr;
+         const uint64_t blockEnd = blockStart + static_cast<uint64_t>(block.size);
+@@ -1834,22 +1818,16 @@ uint32_t PS2Runtime::allocateGuestBlockLocked(uint32_t size, uint32_t alignment)
+         const uint32_t prefixSize = static_cast<uint32_t>(alignedStart - blockStart);
+         const uint32_t suffixSize = static_cast<uint32_t>(blockEnd - allocEnd);
+ 
+-        std::vector<GuestHeapBlock> replacement;
+-        replacement.reserve(3);
++        GuestHeapBlock ganti[3];
++        size_t n = 0;
+         if (prefixSize > 0u)
+-        {
+-            replacement.push_back({block.addr, prefixSize, true});
+-        }
+-        replacement.push_back({alignedAddr, allocSize, false});
++            ganti[n++] = {block.addr, prefixSize, true};
++        ganti[n++] = {alignedAddr, allocSize, false};
+         if (suffixSize > 0u)
+-        {
+-            replacement.push_back({static_cast<uint32_t>(allocEnd), suffixSize, true});
+-        }
+-
+-        m_guestHeapBlocks.erase(m_guestHeapBlocks.begin() + static_cast<std::ptrdiff_t>(i));
+-        m_guestHeapBlocks.insert(m_guestHeapBlocks.begin() + static_cast<std::ptrdiff_t>(i),
+-                                 replacement.begin(),
+-                                 replacement.end());
++            ganti[n++] = {static_cast<uint32_t>(allocEnd), suffixSize, true};
++        m_guestHeapBlocks[i] = ganti[0];
++        if (n > 1)
++            m_guestHeapBlocks.insert(m_guestHeapBlocks.begin() + static_cast<std::ptrdiff_t>(i + 1), ganti + 1, ganti + n);
+ 
+         m_guestHeapEnd = std::max(m_guestHeapEnd, static_cast<uint32_t>(allocEnd));
+         return alignedAddr;
+@@ -1860,6 +1838,7 @@ uint32_t PS2Runtime::allocateGuestBlockLocked(uint32_t size, uint32_t alignment)
+ 
+ void PS2Runtime::coalesceGuestHeapLocked()
+ {
++    std::fill(std::begin(m_guestHeapPetunjuk), std::end(m_guestHeapPetunjuk), 0u);
+     if (m_guestHeapBlocks.empty())
+     {
+         return;
+@@ -1889,8 +1868,21 @@ void PS2Runtime::freeGuestBlockLocked(uint32_t guestAddr)
+         return;
+     }
+ 
+-    m_guestHeapBlocks[static_cast<size_t>(index)].free = true;
+-    coalesceGuestHeapLocked();
++    // Daftar selalu sudah menyatu, jadi cukup periksa kedua tetangga.
++    size_t i = static_cast<size_t>(index);
++    m_guestHeapBlocks[i].free = true;
++    size_t a = i, b = i + 1;
++    if (i > 0 && m_guestHeapBlocks[i - 1].free && m_guestHeapBlocks[i - 1].addr + m_guestHeapBlocks[i - 1].size == m_guestHeapBlocks[i].addr)
++        a = i - 1;
++    if (b < m_guestHeapBlocks.size() && m_guestHeapBlocks[b].free && m_guestHeapBlocks[i].addr + m_guestHeapBlocks[i].size == m_guestHeapBlocks[b].addr)
++        ++b;
++    for (size_t k = a + 1; k < b; ++k)
++        m_guestHeapBlocks[a].size += m_guestHeapBlocks[k].size;
++    if (b - a > 1)
++        m_guestHeapBlocks.erase(m_guestHeapBlocks.begin() + static_cast<std::ptrdiff_t>(a + 1), m_guestHeapBlocks.begin() + static_cast<std::ptrdiff_t>(b));
++    const GuestHeapBlock &g = m_guestHeapBlocks[a];
++    for (uint32_t k = 0; k < 32u && (g.size >> k) != 0u; ++k)
++        m_guestHeapPetunjuk[k] = std::min(m_guestHeapPetunjuk[k], g.addr);
+ }
+ 
+ void PS2Runtime::configureGuestHeap(uint32_t guestBase, uint32_t guestLimit)
+@@ -2315,6 +2307,11 @@ void PS2Runtime::postEeEvent(EeEvent event)
+     m_eeScheduler->postEvent(event);
+ }
+ 
++bool PS2Runtime::eeTungguPeristiwa() noexcept
++{
++    return m_eeScheduler->checkpointDue(m_eeScheduler->siklusSampaiPeristiwa(4096u));
++}
++
+ bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
+ {
+     return m_eeScheduler->checkpointDue(cycles);
+@@ -2440,11 +2437,38 @@ void PS2Runtime::initializeEeKernelState(uint8_t *rdram)
      }
  }
  
@@ -1468,7 +2019,7 @@ index e60e0ba..94dc480 100644
  void PS2Runtime::run()
  {
      m_stopRequested.store(false, std::memory_order_relaxed);
-@@ -2474,7 +2476,14 @@ void PS2Runtime::run()
+@@ -2474,7 +2498,14 @@ void PS2Runtime::run()
      // drawing on the game thread.
      {
          const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
@@ -1484,7 +2035,7 @@ index e60e0ba..94dc480 100644
          {
              auto backend = std::make_unique<GSCpuBackend>();
              backend->SetAsync(true);
-@@ -2486,6 +2495,7 @@ void PS2Runtime::run()
+@@ -2486,6 +2517,7 @@ void PS2Runtime::run()
      std::thread gameThread([&]()
                             {
          ThreadNaming::SetCurrentThreadName("GameThread");
@@ -1492,7 +2043,7 @@ index e60e0ba..94dc480 100644
          try
          {
              m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
-@@ -2541,7 +2551,8 @@ void PS2Runtime::run()
+@@ -2541,7 +2573,8 @@ void PS2Runtime::run()
          });
          uint32_t presentWidth = FB_WIDTH;
          uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
@@ -1502,7 +2053,7 @@ index e60e0ba..94dc480 100644
  
          BeginDrawing();
          ClearBackground(BLACK);
-@@ -2578,6 +2589,7 @@ void PS2Runtime::run()
+@@ -2578,6 +2611,7 @@ void PS2Runtime::run()
      {
          gameThread.join();
      }
@@ -1628,7 +2179,7 @@ index f872edd..975e625 100644
 +    flushMaskedPath3Packets(); // akhir data dengan topeng terbuka: sisa PATH3 boleh jalan
  }
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index f19e281..2973a41 100644
+index f19e281..b0a20b3 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 @@ -14,6 +14,11 @@
@@ -1656,6 +2207,15 @@ index f19e281..2973a41 100644
  
      if (m_activeMemory)
          m_activeMemory->submitGifPacket(GifPathId::Path1, m_xgkick.packet.data(), m_xgkick.totalBytes);
+@@ -1590,7 +1601,7 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
+                              uint32_t startPC, uint32_t top, uint32_t itop,
+                              uint32_t maxCycles)
+ {
+-    resetScheduler();
++    m_resetTertunda = true;                  // hanya dipakai interpreter; program terjemahan tidak menyentuhnya
+     m_state.pc = startPC & microAddressMask();
+     m_state.ebit = false;
+     m_state.haltAfterDelaySlot = false;
 @@ -1605,7 +1616,20 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
      m_state.vf[0][1] = 0.0f;
      m_state.vf[0][2] = 0.0f;
@@ -1698,7 +2258,7 @@ index f19e281..2973a41 100644
  }
  
  void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
-@@ -1629,6 +1666,56 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1629,6 +1666,61 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
      m_activeGs = &gs;
      m_activeMemory = memory;
  
@@ -1750,6 +2310,11 @@ index f19e281..2973a41 100644
 +        std::fesetround(r);
 +        if (selesai)
 +            return;
++    }
++    if (m_resetTertunda)
++    {
++        resetScheduler();
++        m_resetTertunda = false;
 +    }
 +
      const int previousRoundingMode = std::fegetround();

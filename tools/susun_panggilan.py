@@ -49,6 +49,9 @@ for f in sorted(os.listdir(src)):
         s=re.sub(r'(?m)^(void \w+\(uint8_t\s*\*\s*rdram, R5900Context\s*\*)\s*ctx,',r'\1 __restrict ctx,',s)
         s=s.replace('#include "ps2_stubs.h"\n','#include "ps2_stubs.h"\n#include "kof_panggil.h"\n',1)
         if 'kof' in s and 'kof_panggil.h' not in s:s='#include "kof_panggil.h"\n'+s
+    if f=='sub_0014B3C8_0x14b3c8.cpp':
+        # menunggu GS selesai (hanya interupsi yang bisa mengubah syaratnya): lompati waktu, jangan berputar per 32 siklus
+        s,c=re.subn(r'(ctx->pc = 0x14B4A0u;\n\s*if \()kofCek\(runtime, 32\)',r'\1runtime->eeTungguPeristiwa()',s);assert c==1,c
     if f[:-4] in KAIT:
         h,k=KAIT[f[:-4]];s,c=re.subn(r'(        default: break;\n    \}\n)',rf'\1    {k}(rdram, ctx, runtime);\n',s,count=1)
         assert c==1,f;s=f'#include "{h}"\n'+s

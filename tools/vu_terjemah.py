@@ -108,6 +108,8 @@ def atas(u):
     if d==0 and o.k!='clip':o.k='nop';o.wf=None;o.acc=False;o.racc=False;o.flag=False;o.rf={};o.q=False
     return o
 BR={'b','bal','jr','jalr','ib','ibz'}
+PERLU_LUAR={'mac':False,'clip':False}     # ada titik masuk (program mana pun) yang membaca flag warisan
+LAPOR={'mac':False,'clip':False}
 def program(idx,A,P,entri):
     N=len(P);D=[]
     for l,u in P:
@@ -187,9 +189,52 @@ def program(idx,A,P,entri):
         if not ubah:break
     # Lajur "mentah" (dari memori/ftoi/VI) bisa berpola eksponen 255. Di VU itu angka biasa yang besar, di CPU ini
     # Inf/NaN (0 * NaN = NaN merusak vertex berbobot 0). Hanya lajur mentah yang dijepit; hasil FMAC selalu bersih.
-    def alir(seq,kotor,catat=None):
+    # Hidup mundur per lajur: HL = lajur yang masih dibaca (vf dan acc), RL = lajur yang pola bitnya masih dipakai mentah
+    # (disimpan, dipindah, dibandingkan). Tanpa pembaca mentah, nilai cukup dijepit sekali saat ditulis.
+    MENTAH=('sq','sqi','sqd','move','mr32','mtir')
+    def pakai(i):
+        lo,up=D[i][:2];h={};m={}
+        for o in(lo,up):
+            for r,ln in o.rf.items():h[r]=h.get(r,0)|ln
+        if lo.k in MENTAH:
+            for r,ln in lo.rf.items():m[r]=m.get(r,0)|ln
+        if up.k=='clip' or up.k=='mm' and up.expr[:4] in('maks','mini','itof'):      # itof membaca bilangan bulat
+            for r,ln in up.rf.items():m[r]=m.get(r,0)|ln
+        if up.racc:h['acc']=up.d
+        return h,m
+    PK=[pakai(i) for i in range(N)]
+    adamentah={r for h,m in PK for r in m}
+    def tulisan(i):
+        lo,up=D[i][:2];t={}
+        if lo.wf and up.wf!=lo.wf[0]:t[lo.wf[0]]=lo.wf[1]
+        if up.wf:t[up.wf]=t.get(up.wf,0)|up.d
+        if up.acc:t['acc']=up.d
+        return t
+    def mundur(jenis,luar_hidup):
+        IN=[{} for _ in blok];SES={}
+        ubah=True
+        while ubah:
+            ubah=False
+            for k in range(len(blok)-1,-1,-1):
+                b,seq,(j,i)=blok[k];lo=D[i][0] if i<N else None
+                asing=j in('selesai','keluar') or j=='cabang' and (lo.k in('jr','jalr') or len(suk(k))<(2 if lo.k in('ib','ibz') else 1))
+                v=dict(luar_hidup) if asing else {}
+                for z in suk(k):
+                    for r,ln in IN[z].items():v[r]=v.get(r,0)|ln
+                for n in range(len(seq)-1,-1,-1):
+                    SES[(k,n)]=dict(v)
+                    for r,ln in tulisan(seq[n]).items():
+                        if r in v:v[r]&=~ln
+                    for r,ln in PK[seq[n]][jenis].items():v[r]=v.get(r,0)|ln
+                v={r:ln for r,ln in v.items() if ln}
+                if v!=IN[k]:IN[k]=v;ubah=True
+        return SES
+    HL=mundur(0,{**{r:15 for r in range(32)},'acc':15})
+    RL=mundur(1,{r:15 for r in adamentah})
+    BERSIH=set()                                   # (blok, urutan, 'lo'/'up'): tulisan ini dijepit
+    def alir(kb,kotor,catat=None):
         k=dict(kotor)
-        for i in seq:
+        for n,i in enumerate(blok[kb][1]):
             lo,up,I,E,l=D[i]
             if catat is not None:catat[i]={r for o in(lo,up) for r,ln in o.rf.items() if k.get(r,0)&ln}
             baru={}
@@ -198,16 +243,24 @@ def program(idx,A,P,entri):
                 if lo.k in('move','mr32'):
                     z=k.get(lo.fs,0);z=(z<<1&15|z>>3) if lo.k=='mr32' else z
                 else:z=0 if lo.k=='mfp' else 15
+                if z&d and not RL[(kb,n)].get(r,0)&d:
+                    z=0
+                    if catat is not None:BERSIH.add((kb,n,'lo'))
                 baru[r]=(k.get(r,0)&~d)|(z&d)
-            if up.wf:baru[up.wf]=(k.get(up.wf,0)&~up.d)|(up.d if up.expr.startswith('ftoi') or up.expr[:4] in('maks','mini') and any(k.get(r,0) for r in up.rf) else 0)
+            if up.wf:
+                z=up.d if up.expr.startswith('ftoi') or up.expr[:4] in('maks','mini') and any(k.get(r,0) for r in up.rf) else 0
+                if z and not RL[(kb,n)].get(up.wf,0)&up.d:
+                    z=0
+                    if catat is not None:BERSIH.add((kb,n,'up'))
+                baru[up.wf]=(k.get(up.wf,0)&~up.d)|z
             k.update(baru)
         k[0]=0;return k
-    semua={r:15 for r in range(1,32)}
+    semua={r:15 for r in range(1,32) if r in adamentah}      # sisanya dijepit sekali di awal fungsi dan selalu bersih
     luar={0}|{e-A for e in entri}|{i+2 for i in range(N) if D[i][3] or D[i][0].k in('bal','jalr')}
     KT=[dict(semua) if blok[k][0] in luar else {} for k in range(len(blok))]
     antri=list(range(len(blok)))
     while antri:
-        k=antri.pop();o=alir(blok[k][1],KT[k])
+        k=antri.pop();o=alir(k,KT[k])
         for z in suk(k):
             ubah=False
             for r,v in o.items():
@@ -227,6 +280,27 @@ def program(idx,A,P,entri):
             kd=D[i][0].k
             if kd=='fmand' and cari(seq,J[k][0],n,'mac') is None:perlu_mac=True
             if kd in('fcand','fcor','fceq','fcget') and cari(seq,J[k][0],n,'clip') is None:perlu_clip=True
+    # Flag lintas blok hanya perlu diantrekan bila ada pembaca yang bisa dicapai sebelum tertimpa flag yang sudah matang.
+    def hidup(jenis,kunci):
+        tulis=lambda i:(D[i][1].flag if jenis=='mac' else (D[i][1].k=='clip' or D[i][0].k=='fcset'))
+        masuk=[False]*len(blok);keluar=[False]*len(blok);tembus=[]
+        for k,(b,seq,_) in enumerate(blok):
+            for n,i in enumerate(seq):
+                if D[i][0].k in kunci and cari(seq,J[k][0],n,jenis) is None:masuk[k]=True
+            tembus.append(not any(tulis(i) and J[k][0][n]+4<=J[k][1] for n,i in enumerate(seq)))
+        while 1:
+            lu=PERLU_LUAR[jenis] or any(masuk[k] for k in range(len(blok)) if blok[k][0] in luar);ubah=False
+            for k in range(len(blok)):
+                j,i=blok[k][2];lo=D[i][0] if i<N else None
+                asing=j in('selesai','keluar') or j=='cabang' and (lo.k in('jr','jalr') or len(suk(k))<(2 if lo.k in('ib','ibz') else 1))
+                o=(asing and lu) or any(masuk[z] for z in suk(k))
+                if o!=keluar[k]:keluar[k]=o;ubah=True
+                if o and tembus[k] and not masuk[k]:masuk[k]=True;ubah=True
+            if not ubah:break
+        if lu:LAPOR[jenis]=True
+        return keluar
+    hidup_mac=hidup('mac',('fmand',))
+    hidup_clip=hidup('clip',('fcand','fcor','fceq','fcget'))
     rf=set();wf=set();ri=set();wi=set();racc=wacc=False
     for lo,up,I,E,l in D:
         for o in(lo,up):rf|=set(o.rf)
@@ -240,6 +314,8 @@ def program(idx,A,P,entri):
     w('    uint8_t *const m = s.mem; V4 acc = s.acc; float q = s.q, qn = s.qn, I = s.i, p = s.p, pn = s.pn; int32_t cyc = s.cyc, qr = s.qr, pr = s.pr; uint32_t cw = s.cw, hasil;')
     w('    const V4 f0{0, 0, 0, 1};'+''.join(' V4 f%d = s.vf[%d];'%(r,r) for r in sorted(rf) if r))
     w('    const int32_t i0 = 0;'+''.join(' int32_t i%d = s.vi[%d];'%(r,r) for r in sorted(ri) if r))
+    dipakai_fmac={r for h,m in PK for r in h if r!='acc'}
+    w('    '+' '.join('f%d = jepit(f%d);'%(r,r) for r in sorted(rf) if r and r not in adamentah and r in dipakai_fmac))
     w('ulang:\n    switch (pc) {')
     for b,_,_ in blok:w('    case 0x%x: goto L%x;'%(A+b,A+b))
     w('    default: hasil = VU_ASING | pc; goto keluar;\n    }')
@@ -247,7 +323,7 @@ def program(idx,A,P,entri):
         t=((A+t)&0x7ff)-A
         return 'goto L%x;'%(A+t) if t in pos else '{ hasil = VU_ASING | 0x%x; goto keluar; }'%((A+t)&0x7ff)
     for k,(b,seq,akhir) in enumerate(blok):
-        jepit={};alir(seq,KT[k],jepit)
+        jepit={};alir(k,KT[k],jepit)
         off,T,_=J[k];w('L%x: {'%(A+b));tunda=None;kick=None
         # FMAC yang flagnya masih bisa dibaca blok lain
         def keluarflag(n,jenis):
@@ -279,7 +355,7 @@ def program(idx,A,P,entri):
                 m_=cari(seq,off,n,'clip');c='k_%d'%m_ if m_ is not None else 'lihat(s.kv, s.kt, s.kk, %s)'%t
                 pre.append('const int32_t ix = %s;'%({'fcand':'(%s & 0x%xu) != 0','fcor':'(%s | 0x%xu) == 0xFFFFFFu','fceq':'%s == 0x%xu'}[L]%(c,lo.imm) if L!='fcget' else '%s & 0xFFF'%c))
             elif L=='fmand':
-                m_=cari(seq,off,n,'mac');c='m_%d'%m_ if m_ is not None else 'lihat(s.mv, s.mt, s.mk, %s)'%t
+                m_=cari(seq,off,n,'mac');c='m_%d'%m_ if m_ is not None else 'lihatm(s, %s)'%t
                 pre.append('const int32_t ix = int32_t(%s & uint32_t(i%d & 0xFFFF));'%(c,lo.is_))
             elif L=='move':pre.append('const V4 lx = f%d;'%lo.fs)
             elif L=='mr32':pre.append('const V4 lx = __builtin_shufflevector(f%d, f%d, 1, 2, 3, 0);'%(lo.fs,lo.fs))
@@ -316,7 +392,7 @@ def program(idx,A,P,entri):
             if n+1<len(seq) and D[seq[n+1]][0].k in BR and lo.tunda and lo.wi:w('        const int32_t sebelum = i%d;'%lo.wi)
             if up.q:w('        if (qr - (%s) <= 0) q = qn;'%t)
             if L=='xgkick':w('        uint32_t kx%d;'%n)
-            fl=up.flag and (n in dipakai or (perlu_mac and keluarflag(n,'mac')))
+            fl=up.flag and (n in dipakai or (hidup_mac[k] and keluarflag(n,'mac')))
             if n in dipakai:w('        uint32_t m_%d;'%n)
             cl=up.k=='clip' or L=='fcset'
             if cl:w('        uint32_t k_%d;'%n)
@@ -332,15 +408,17 @@ def program(idx,A,P,entri):
                     e='macf<%d>(ux)'%up.d
                     if n in dipakai:
                         w('            m_%d = %s;'%(n,e));e='m_%d'%n
-                    if perlu_mac and keluarflag(n,'mac'):w('            antre(s.mv, s.mt, s.mk, %s, %s + 4);'%(e,t))
+                    if hidup_mac[k] and keluarflag(n,'mac'):w('            antrem<%d>(s, ux, %s + 4);'%(up.d,t))
             if up.k=='clip':w('            cw = klip(cw, f%d, f%d);'%(up.fs,up.ft))
             if L=='fcset':w('            cw = 0x%x;'%lo.imm)
             if cl:
                 w('            k_%d = cw;'%n)
-                if perlu_clip and keluarflag(n,'clip'):w('            antre(s.kv, s.kt, s.kk, cw, %s + 4);'%t)
-            if lo.wf and not up.wf==lo.wf[0]:w('            f%d = campur<%d>(f%d, lx);'%(lo.wf[0],lo.wf[1],lo.wf[0]))
-            if up.acc:w('            acc = campur<%d>(acc, ux);'%up.d)
-            elif up.wf:w('            f%d = campur<%d>(f%d, ux);'%(up.wf,up.d,up.wf))
+                if hidup_clip[k] and keluarflag(n,'clip'):w('            antre(s.kv, s.kt, s.kk, cw, %s + 4);'%t)
+            if lo.wf and not up.wf==lo.wf[0]:
+                r,d_=lo.wf[:2];x='jepit(lx)' if (k,n,'lo') in BERSIH else 'lx'
+                w('            f%d = campur<%d>(f%d, %s);'%(r,d_ if HL[(k,n)].get(r,0)&~d_ else 15,r,x))
+            if up.acc:w('            acc = campur<%d>(acc, ux);'%(up.d if HL[(k,n)].get('acc',0)&~up.d else 15))
+            elif up.wf:w('            f%d = campur<%d>(f%d, %s);'%(up.wf,up.d if HL[(k,n)].get(up.wf,0)&~up.d else 15,up.wf,'jepit(ux)' if (k,n,'up') in BERSIH else 'ux'))
             for x in post:w('            '+x)
             if lo.wi:w('            i%d = ix;'%lo.wi)
             if Ib:w('            I = %s;'%('std::bit_cast<float>(0x%08xu)'%l))
@@ -384,21 +462,33 @@ def main():
     tamb=os.path.join(os.path.dirname(os.path.abspath(__file__)),'vu_masuk.txt')
     if os.path.exists(tamb):ent|={int(x,16) for x in open(tamb).read().split()}
     # alamat balik yang dimuat sebagai konstanta, dan lompatan ke overlay lain
+    # Konstanta di dalam program sendiri hanya berlaku untuk program itu; yang menunjuk ke luar berlaku untuk program lain.
+    sendiri={}
     for A,P,C in ambil(elf):
+        punya=sendiri.setdefault(id(P) if 0 else (A,tuple(P)),set())
         jr={r for l,u in P if not u>>31 for o in[bawah(l)] if o.k in('jr','jalr') for r in o.ri}|{15,8,12}
         for i,(l,u) in enumerate(P):
             if u>>31:continue
             o=bawah(l)
-            if o.k=='iaddi' and not o.ri and o.wi in jr and 0<=o.imm<0x800:ent.add(o.imm)
+            if o.k=='iaddi' and not o.ri and o.wi in jr and 0<=o.imm<0x800:
+                if A<=o.imm<A+len(P):punya.add(o.imm)
+                else:ent.add(o.imm)
             if o.k in('b','bal','ib','ibz'):
                 t=A+i+1+o.im
                 if not A<=t<A+len(P):ent.add(t&0x7ff)
-    print('titik masuk:',' '.join('%x'%e for e in sorted(ent)))
+    print('titik masuk luar %d, sendiri rata %.0f'%(len(ent),sum(map(len,sendiri.values()))/len(sendiri)));print('titik masuk:',' '.join('%x'%e for e in sorted(ent)))
+    for _ in range(3):                                     # titik tetap lintas program
+        for A,P,C in ambil(elf):
+            try:program(0,A,P,ent|sendiri[(A,tuple(P))])
+            except ValueError:pass
+        if PERLU_LUAR==LAPOR:break
+        PERLU_LUAR.update(LAPOR)
+    print('flag dibaca di titik masuk:',PERLU_LUAR)
     lihat=set();K=[];G=[];src=[];gagal=0;nk=0
     for A,P,C in ambil(elf):
         if P in lihat:continue
         lihat.add(P)
-        try:kode,nb=program(len(G),A,P,ent)
+        try:kode,nb=program(len(G),A,P,ent|sendiri[(A,tuple(P))])
         except ValueError as e:print('dilewati @%x n %d: %s'%(A,len(P),e));gagal+=1;continue
         ks=len(K)
         for a,n in C:K.append((a,n,sidik(P[a-A:a-A+n])))

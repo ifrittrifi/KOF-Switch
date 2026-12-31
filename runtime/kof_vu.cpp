@@ -8,7 +8,13 @@
 #include <cstdlib>
 #include <unordered_map>
 #include <vector>
+#include <string>
+#include <atomic>
+extern std::atomic<uint64_t> g_kofVsync;
 
+#ifdef KOF_UJI_VU
+void kofVuAktif(const uint32_t *x, unsigned n);
+#endif
 namespace {
 KofVu g_v;
 struct Slot { uint16_t n = 0; uint64_t sidik = 0; };
@@ -79,9 +85,19 @@ bool kofVuJalan(VU1State &st, uint8_t *mem, PS2Memory *memory)
     if (!g_nAktif) return false;
     g_mem = memory;
     KofVu &s = g_v;
+#ifndef SWITCH
+    // KOF_VUREKAM=berkas:vsync : simpan masukan semua program VU pada vsync itu untuk tools/uji_vu.cpp
+    static const char *rk = std::getenv("KOF_VUREKAM");
+    if (rk && g_kofVsync.load(std::memory_order_relaxed) == std::strtoull(std::strrchr(rk, ':') + 1, nullptr, 10)) {
+        static FILE *f = std::fopen(std::string(rk, size_t(std::strrchr(rk, ':') - rk)).c_str(), "wb");
+        uint32_t n = g_nAktif; std::fwrite(&n, 4, 1, f);
+        for (unsigned i = 0; i < g_nAktif; ++i) { const uint32_t x = uint32_t(g_aktif[i] - g_vuGambar); std::fwrite(&x, 4, 1, f); }
+        std::fwrite(&st, sizeof st, 1, f); std::fwrite(mem, 1, 0x4000, f); std::fflush(f);
+    }
+#endif
     std::memcpy(s.vf, st.vf, sizeof st.vf); std::memcpy(&s.acc, st.acc, 16); std::memcpy(s.vi, st.vi, sizeof st.vi);
     s.q = s.qn = st.q; s.p = s.pn = st.p; s.i = st.i; s.r = st.r; s.cw = st.clip; s.cyc = s.qr = s.pr = 0;
-    for (int k = 0; k < 8; ++k) { s.mv[k] = st.mac; s.mt[k] = 0; s.kv[k] = st.clip; s.kt[k] = 0; }
+    for (int k = 0; k < 8; ++k) { s.mv[k] = dari_int(int32_t(st.mac)); s.md[k] = 0; s.mt[k] = 0; s.kv[k] = st.clip; s.kt[k] = 0; }
     s.top = st.top; s.itop = st.itop; s.mem = mem;
     uint32_t pc = st.pc / 8, h; bool selesai = false;
     for (;;) {
@@ -108,6 +124,10 @@ bool kofVuJalan(VU1State &st, uint8_t *mem, PS2Memory *memory)
         }
     }
     std::memcpy(st.vf, s.vf, sizeof st.vf); std::memcpy(st.acc, &s.acc, 16); std::memcpy(st.vi, s.vi, sizeof st.vi);
-    st.q = s.qn; st.p = s.pn; st.i = s.i; st.clip = s.cw; st.mac = s.mv[s.mk]; st.pc = pc * 8;
+    st.q = s.qn; st.p = s.pn; st.i = s.i; st.clip = s.cw; st.mac = macb(s.mv[s.mk], s.md[s.mk]); st.pc = pc * 8;
     return selesai;
 }
+
+#ifdef KOF_UJI_VU
+void kofVuAktif(const uint32_t *x, unsigned n) { g_nAktif = n; g_kotor = false; for (unsigned i = 0; i < n; ++i) g_aktif[i] = &g_vuGambar[x[i]]; }
+#endif
