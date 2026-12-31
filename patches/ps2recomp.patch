@@ -65,6 +65,48 @@ index f493863..a009e12 100644
                  {
                      needsIndirectFallback = true;
                  }
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index 06d1dc1..eddca0a 100644
+--- a/ps2xRuntime/include/ps2_runtime.h
++++ b/ps2xRuntime/include/ps2_runtime.h
+@@ -148,6 +148,8 @@ struct alignas(16) R5900Context
+     {
+         std::memset(this, 0, sizeof(*this));
+ 
++        // VF00 tetap (0,0,0,1) di perangkat keras; setiap konteks (thread, interupsi) harus melihatnya.
++        vu0_vf[0] = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);
+         // Initialize VU0 registers
+         vu0_q = 1.0f; // Q register usually initialized to 1.0
+ 
+diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
+index 65be538..d1e049c 100644
+--- a/ps2xRuntime/include/ps2_runtime_macros.h
++++ b/ps2xRuntime/include/ps2_runtime_macros.h
+@@ -766,8 +766,8 @@ inline __m128i ps2_ppacb(__m128i rs, __m128i rt)
+ #define PS2_PPACB(a, b) ps2_ppacb((__m128i)(a), (__m128i)(b))
+ 
+ // Packed Interleave (PINT)
+-#define PS2_PINTH(a, b) _mm_unpacklo_epi16(_mm_shuffle_epi32((__m128i)(b), _MM_SHUFFLE(3, 2, 1, 0)), _mm_shuffle_epi32((__m128i)(a), _MM_SHUFFLE(3, 2, 1, 0)))
+-#define PS2_PINTEH(a, b) _mm_unpackhi_epi16(_mm_shuffle_epi32((__m128i)(b), _MM_SHUFFLE(3, 2, 1, 0)), _mm_shuffle_epi32((__m128i)(a), _MM_SHUFFLE(3, 2, 1, 0)))
++#define PS2_PINTH(a, b) _mm_unpacklo_epi16((__m128i)(b), _mm_unpackhi_epi64((__m128i)(a), (__m128i)(a)))
++#define PS2_PINTEH(a, b) _mm_or_si128(_mm_and_si128((__m128i)(b), _mm_set1_epi32(0xFFFF)), _mm_slli_epi32((__m128i)(a), 16))
+ 
+ // Packed Multiply-Add (PMADD)
+ #define PS2_PMADDW(a, b) _mm_add_epi32(_mm_mullo_epi32(_mm_shuffle_epi32((__m128i)(a), _MM_SHUFFLE(1, 0, 3, 2)), _mm_shuffle_epi32((__m128i)(b), _MM_SHUFFLE(1, 0, 3, 2))), _mm_mullo_epi32(_mm_shuffle_epi32((__m128i)(a), _MM_SHUFFLE(3, 2, 1, 0)), _mm_shuffle_epi32((__m128i)(b), _MM_SHUFFLE(3, 2, 1, 0))))
+@@ -1023,9 +1023,10 @@ inline __m128i ps2_qfsrv(__m128i rs, __m128i rt, uint32_t sa)
+ }
+ #define PS2_QFSRV(rs, rt, sa) ps2_qfsrv((__m128i)(rs), (__m128i)(rt), (uint32_t)(sa))
+ #define PS2_PCPYLD(rs, rt) _mm_unpacklo_epi64(rt, rs)
+-#define PS2_PEXEH(rs) _mm_shufflelo_epi16(_mm_shufflehi_epi16(rs, _MM_SHUFFLE(2, 3, 0, 1)), _MM_SHUFFLE(2, 3, 0, 1))
+-#define PS2_PEXEW(rs) _mm_shuffle_epi32(rs, _MM_SHUFFLE(2, 3, 0, 1))
+-#define PS2_PROT3W(rs) _mm_shuffle_epi32(rs, _MM_SHUFFLE(0, 3, 2, 1))
++// PEXEH/PEXEW menukar elemen 0 dan 2 (bukan tetangga); PROT3W memutar tiga word bawah, word 3 tetap.
++#define PS2_PEXEH(rs) _mm_shufflelo_epi16(_mm_shufflehi_epi16(rs, _MM_SHUFFLE(3, 0, 1, 2)), _MM_SHUFFLE(3, 0, 1, 2))
++#define PS2_PEXEW(rs) _mm_shuffle_epi32(rs, _MM_SHUFFLE(3, 0, 1, 2))
++#define PS2_PROT3W(rs) _mm_shuffle_epi32(rs, _MM_SHUFFLE(3, 0, 2, 1))
+ 
+ // Additional VU0 operations
+ #define PS2_VSQRT(x) sqrtf(x)
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 index 2ded06e..e7d2c55 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
@@ -262,16 +304,47 @@ index c3400aa..1797c72 100644
          {
              setReturnS32(ctx, KE_UNKNOWN_THID);
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index 010bda4..95c062b 100644
+index 010bda4..ef8ca49 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-@@ -1714,8 +1714,11 @@ void GSCpuBackend::Reset()
+@@ -1714,8 +1714,42 @@ void GSCpuBackend::Reset()
      ResetNow();
  }
  
 +bool kofLewati();
++#include <atomic>
++#include <map>
++extern std::atomic<uint64_t> g_kofVsync;
++static void kofGsStat(const GSPrimitiveBatch &b)
++{
++    static const char *e = std::getenv("KOF_GSSTAT");   // detik mulai; statistik 2 vsync
++    if (!e) return;
++    static const uint64_t v0 = uint64_t(std::atof(e) * 60);
++    static std::map<std::string, std::pair<int, int>> m; static bool sudah = false; static int urut = 0;
++    const uint64_t v = g_kofVsync.load();
++    static int besar = 0, semua = 0;
++    if (v >= v0 && v < v0 + 2 && b.vertexCount == 3) {
++        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
++        for (int i = 0; i < 3; ++i) { x0 = std::min(x0, b.vertices[i].x); x1 = std::max(x1, b.vertices[i].x); y0 = std::min(y0, b.vertices[i].y); y1 = std::max(y1, b.vertices[i].y); }
++        ++semua; besar += x1 - x0 > 200 || y1 - y0 > 200;
++    } else if (v >= v0 + 2 && semua) { std::fprintf(stderr, "[geo] segitiga %d besar %d\n", semua, besar); semua = 0; }
++    if (v >= v0 && v < v0 + 2) {
++        const auto &c = b.state.context; const auto &p = b.state.prim; char t[400];
++        std::snprintf(t, sizeof t, "prim%d f%x/%x/%d msk%08x z%x/%d%s sc%d-%d,%d-%d tst%llx abe%d A%llx tme%d fst%d fge%d iip%d tex%x/%x/%d %dx%d tcc%d tfx%d cbp%x/%d csm%d clamp%llx lin%d fba%llu pabe%d aa%d texa%d/%d/%d date%d",
++            p.type, c.frame.fbp, c.frame.fbw, c.frame.psm, c.frame.fbmsk, c.zbuf.zbp, c.zbuf.psm, c.zbuf.zmask ? "m" : "", c.scissor.x0, c.scissor.x1, c.scissor.y0, c.scissor.y1,
++            (unsigned long long)c.test, p.abe, p.abe ? (unsigned long long)c.alpha : 0ull, p.tme, p.fst, p.fge, p.iip, p.tme ? c.tex0.tbp0 : 0, p.tme ? c.tex0.tbw : 0, p.tme ? c.tex0.psm : 0, p.tme ? b.state.textureWidth : 0, p.tme ? b.state.textureHeight : 0,
++            c.tex0.tcc, c.tex0.tfx, 0, c.tex0.cpsm, c.tex0.csm, p.tme ? (unsigned long long)(c.clamp & 15) : 0, b.state.linearFilter, (unsigned long long)c.fba, b.state.pabe, p.aa1, b.state.texa.ta0, b.state.texa.aem, b.state.texa.ta1, int(c.test >> 14 & 1));
++        auto &x = m[t]; if (!x.first) x.second = urut++; ++x.first;
++    } else if (v >= v0 + 2 && !sudah) {
++        sudah = true; FILE *f = std::fopen("/tmp/gsstat.txt", "w");
++        std::map<int, std::pair<int, std::string>> o; for (auto &[k, x] : m) o[x.second] = {x.first, k};
++        for (auto &[k, x] : o) std::fprintf(f, "%6d %s\n", x.first, x.second.c_str());
++        std::fclose(f);
++    }
++}
  void GSCpuBackend::Submit(const GSPrimitiveBatch &batch)
  {
++    kofGsStat(batch);
 +    if (kofLewati())
 +        return;
      if (!m_async)

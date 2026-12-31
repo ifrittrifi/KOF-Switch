@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Terjemahkan semua program mikro VU1 di ELF menjadi C++.  Pakai: vu_terjemah.py ELF FOLDER_HASIL"""
-import os,sys,struct
+import os,re,sys,struct
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from vu_ambil import ambil
 BC='xyzw'
@@ -185,6 +185,34 @@ def program(idx,A,P,entri):
                 for key,v in out.items():
                     if v>M[z].get(key,0):M[z][key]=v;ubah=True
         if not ubah:break
+    # Lajur "mentah" (dari memori/ftoi/VI) bisa berpola eksponen 255. Di VU itu angka biasa yang besar, di CPU ini
+    # Inf/NaN (0 * NaN = NaN merusak vertex berbobot 0). Hanya lajur mentah yang dijepit; hasil FMAC selalu bersih.
+    def alir(seq,kotor,catat=None):
+        k=dict(kotor)
+        for i in seq:
+            lo,up,I,E,l=D[i]
+            if catat is not None:catat[i]={r for o in(lo,up) for r,ln in o.rf.items() if k.get(r,0)&ln}
+            baru={}
+            if lo.wf and not up.wf==lo.wf[0]:
+                r,d,_=lo.wf
+                if lo.k in('move','mr32'):
+                    z=k.get(lo.fs,0);z=(z<<1&15|z>>3) if lo.k=='mr32' else z
+                else:z=0 if lo.k=='mfp' else 15
+                baru[r]=(k.get(r,0)&~d)|(z&d)
+            if up.wf:baru[up.wf]=(k.get(up.wf,0)&~up.d)|(up.d if up.expr.startswith('ftoi') or up.expr[:4] in('maks','mini') and any(k.get(r,0) for r in up.rf) else 0)
+            k.update(baru)
+        k[0]=0;return k
+    semua={r:15 for r in range(1,32)}
+    luar={0}|{e-A for e in entri}|{i+2 for i in range(N) if D[i][3] or D[i][0].k in('bal','jalr')}
+    KT=[dict(semua) if blok[k][0] in luar else {} for k in range(len(blok))]
+    antri=list(range(len(blok)))
+    while antri:
+        k=antri.pop();o=alir(blok[k][1],KT[k])
+        for z in suk(k):
+            ubah=False
+            for r,v in o.items():
+                if v&~KT[z].get(r,0):KT[z][r]=KT[z].get(r,0)|v;ubah=True
+            if ubah and z not in antri:antri.append(z)
     # pembaca flag yang tidak terselesaikan di dalam blok
     J=[jadwal(blok[k][1],M[k]) for k in range(len(blok))]
     def cari(seq,off,n,jenis):
@@ -219,6 +247,7 @@ def program(idx,A,P,entri):
         t=((A+t)&0x7ff)-A
         return 'goto L%x;'%(A+t) if t in pos else '{ hasil = VU_ASING | 0x%x; goto keluar; }'%((A+t)&0x7ff)
     for k,(b,seq,akhir) in enumerate(blok):
+        jepit={};alir(seq,KT[k],jepit)
         off,T,_=J[k];w('L%x: {'%(A+b));tunda=None;kick=None
         # FMAC yang flagnya masih bisa dibaca blok lain
         def keluarflag(n,jenis):
@@ -226,6 +255,7 @@ def program(idx,A,P,entri):
                 lo,up=D[seq[m]][:2]
                 if (up.flag if jenis=='mac' else (up.k=='clip' or lo.k=='fcset')) and off[m]+4<=T:return False
             return True
+        def JF(r,i):return ('jepit(f%d)' if r in jepit[i] else 'f%d')%r
         dipakai=set()
         for n,i in enumerate(seq):
             if D[i][0].k=='fmand':
@@ -258,7 +288,7 @@ def program(idx,A,P,entri):
             elif L=='sqi':pre.append('const V4 lx = f%d; const int32_t ax = i%d, ix = i16(i%d + 1);'%(lo.fs,lo.it,lo.it));post.append('simpan<%d>(m, ax, lx);'%lo.d)
             elif L=='sqd':pre.append('const V4 lx = f%d; const int32_t ix = i16(i%d%s);'%(lo.fs,lo.it,' - 1' if lo.it else ''));post.append('simpan<%d>(m, ix, lx);'%lo.d)
             elif L in('div','sqrt','rsqrt'):
-                pre.append('const float sx = f%d[%d], tx = f%d[%d];'%(lo.fs,lo.fsf,lo.ft,lo.ftf))
+                pre.append('const float sx = %s[%d], tx = %s[%d];'%(JF(lo.fs,i),lo.fsf,JF(lo.ft,i),lo.ftf))
                 post.append('if (qr - (%s) > 0) cyc = qr%s; q = qn; qn = %s; qr = %s + %d;'%(t,' - %d'%off[n] if off[n] else '',{'div':'bagi(sx, tx)','sqrt':'akar(tx)','rsqrt':'bagi_akar(sx, tx)'}[L],t,13 if L=='rsqrt' else 7))
             elif L=='waitq':post.append('if (qr - (%s) > 0) cyc = qr%s; q = qn;'%(t,' - %d'%off[n] if off[n] else ''))
             elif L=='mtir':pre.append('const int32_t ix = i16(((I4)f%d)[%d]);'%(lo.fs,lo.fsf))
@@ -269,7 +299,7 @@ def program(idx,A,P,entri):
             elif L=='xtop':pre.append('const int32_t ix = int32_t(s.top & 0x3FF);')
             elif L=='xitop':pre.append('const int32_t ix = int32_t(s.itop & 0x3FF);')
             elif L=='xgkick':pre.append('kx%d = uint32_t(i%d) & 0xFFFF;'%(n,lo.is_))
-            elif L=='efu':pre.append('const float ex = efu(0x%x, f%d, %d);'%(lo.g,lo.fs,lo.fsf));post.append('p = pn; pn = ex; pr = %s + %d;'%(t,{0x70:11,0x71:18,0x72:18,0x73:24,0x76:12,0x77:18,0x78:12,0x7a:12}[lo.g]))
+            elif L=='efu':pre.append('const float ex = efu(0x%x, %s, %d);'%(lo.g,JF(lo.fs,i),lo.fsf));post.append('p = pn; pn = ex; pr = %s + %d;'%(t,{0x70:11,0x71:18,0x72:18,0x73:24,0x76:12,0x77:18,0x78:12,0x7a:12}[lo.g]))
             elif L=='waitp':post.append('if (pr - (%s) > 0) cyc = pr%s; p = pn;'%(t,' - %d'%off[n] if off[n] else ''))
             if br:
                 # nilai lama VI bila ditulis tepat sebelum cabang
@@ -293,7 +323,11 @@ def program(idx,A,P,entri):
             w('        { // %x'%(A+i))
             for x in pre:w('            '+x)
             if up.k in('fmac','mm'):
-                w('            const V4 ux = %s;'%up.expr)
+                ex=up.expr
+                if jepit[i]&set(up.rf):
+                    if ex.startswith(('maks(','mini(')):ex=ex[:4]+'_int'+ex[4:]      # banding pola bit seperti VU, isi utuh
+                    elif not ex.startswith('itof'):ex=re.sub(r'\bf(\d+)\b',lambda z:'jepit(f%s)'%z[1] if int(z[1]) in jepit[i] else z[0],ex)
+                w('            const V4 ux = %s;'%ex)
                 if up.flag and fl:
                     e='macf<%d>(ux)'%up.d
                     if n in dipakai:

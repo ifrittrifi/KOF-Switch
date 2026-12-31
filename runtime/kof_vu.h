@@ -47,6 +47,18 @@ template <int D> VI V4 campur(V4 lama, V4 baru)
 template <int K> VI V4 bc(V4 v) { return __builtin_shufflevector(v, v, K, K, K, K); }
 VI V4 maks(V4 a, V4 b) { const I4 m = a > b; return (V4)(((I4)a & m) | ((I4)b & ~m)); }
 VI V4 mini(V4 a, V4 b) { const I4 m = a < b; return (V4)(((I4)a & m) | ((I4)b & ~m)); }
+// Eksponen 255 adalah angka biasa di VU: jepit ke angka terbesar supaya tidak menjadi Inf/NaN.
+VI V4 jepit(V4 a)
+{
+#if defined(__aarch64__)
+    return (V4)vreinterpretq_f32_u32(vminq_u32(vreinterpretq_u32_s32(vminq_s32((int32x4_t)a, vdupq_n_s32(0x7F7FFFFF))), vdupq_n_u32(0xFF7FFFFFu)));
+#else
+    return (V4)_mm_min_epu32(_mm_min_epi32((__m128i)a, _mm_set1_epi32(0x7F7FFFFF)), _mm_set1_epi32(int(0xFF7FFFFFu)));
+#endif
+}
+VI I4 urut(V4 a) { const I4 x = (I4)a; return x ^ ((x >> 31) & 0x7FFFFFFF); }
+VI V4 maks_int(V4 a, V4 b) { const I4 m = urut(a) > urut(b); return (V4)(((I4)a & m) | ((I4)b & ~m)); }
+VI V4 mini_int(V4 a, V4 b) { const I4 m = urut(a) < urut(b); return (V4)(((I4)a & m) | ((I4)b & ~m)); }
 VI V4 mutlak(V4 a) { return (V4)((I4)a & 0x7FFFFFFF); }
 VI V4 itof(V4 a, float k) { return __builtin_convertvector((I4)a, V4) * k; }
 VI V4 ftoi(V4 a, float k)
