@@ -107,8 +107,77 @@ index 65be538..d1e049c 100644
  
  // Additional VU0 operations
  #define PS2_VSQRT(x) sqrtf(x)
+diff --git a/ps2xRuntime/include/runtime/gs/gs_backend.h b/ps2xRuntime/include/runtime/gs/gs_backend.h
+index 3f00d01..34dae17 100644
+--- a/ps2xRuntime/include/runtime/gs/gs_backend.h
++++ b/ps2xRuntime/include/runtime/gs/gs_backend.h
+@@ -31,4 +31,12 @@ public:
+     virtual void WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value) = 0;
+     virtual void SnapshotVram(std::vector<uint8_t> &out) const = 0;
+     virtual GSTransferSnapshot GetTransferSnapshot() const = 0;
++
++    // Jalur hemat: keadaan dikirim hanya saat berubah dan vertex tanpa salinan keadaan per primitif.
++    // `sambung`: dua titik pertama sama dengan dua titik terakhir primitif sebelumnya (strip).
++    virtual bool Hemat() const { return false; }
++    virtual void Keadaan(const GSDrawState &) {}
++    virtual void Prim(const GSVertex *, int, GSPrimType, bool) {}
++    // Backend yang menampilkan sendiri: dipanggil tiap vblank di thread game.
++    virtual void Tampil(const GSPresentationRequest &) {}
+ };
+diff --git a/ps2xRuntime/include/runtime/gs/gs_frontend.h b/ps2xRuntime/include/runtime/gs/gs_frontend.h
+index 4c3f641..8a2c2ec 100644
+--- a/ps2xRuntime/include/runtime/gs/gs_frontend.h
++++ b/ps2xRuntime/include/runtime/gs/gs_frontend.h
+@@ -130,6 +130,8 @@ public:
+     void setDebugHistoryPaused(bool paused);
+     bool getPreferredDisplaySource(GSFrameReg &outSource, uint32_t &outDestFbp) const;
+     void latchHostPresentationFrame();
++    void tampilVsync();
++    bool tampilSendiri() const { return m_hemat; }
+     bool copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
+                                           uint32_t &outWidth,
+                                           uint32_t &outHeight,
+@@ -215,6 +217,9 @@ private:
+     GSVertex m_vtxQueue[kMaxVerts];
+     int m_vtxCount = 0;
+     int m_vtxIndex = 0;
++    uint32_t m_noTitik[kMaxVerts]{}, m_noAkhir[2]{}, m_noKini = 0; // nomor titik: mengenali sambungan strip
++    bool m_hemat = false, m_keadaanBerubah = true, m_regAda[0x50]{};
++    uint64_t m_regLama[0x50]{}, m_primLama = ~0ull;
+ 
+     std::vector<uint8_t> m_displaySnapshot;
+     std::mutex m_snapshotMutex;
+diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
+index 09f3d9c..aeb2f79 100644
+--- a/ps2xRuntime/include/runtime/ps2_memory.h
++++ b/ps2xRuntime/include/runtime/ps2_memory.h
+@@ -6,6 +6,7 @@
+ #include <array>
+ #include <functional>
+ #include <vector>
++#include <deque>
+ #include <unordered_map>
+ #include <atomic>
+ #include <iostream>
+@@ -345,6 +346,7 @@ public:
+ 
+     bool isPath3Masked() const { return m_path3Masked; }
+     void flushMaskedPath3Packets(bool drainImmediately = true);
++    void lepasSatuPath3();
+ 
+     void submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool drainImmediately = true, bool path2DirectHl = false);
+     void processGIFPacket(uint32_t srcPhysAddr, uint32_t qwCount);
+@@ -421,7 +423,7 @@ public:
+     bool m_path3Masked = false;
+     uint32_t m_vif1PendingPath2ImageQwc = 0u;
+     bool m_vif1PendingPath2DirectHl = false;
+-    std::vector<std::vector<uint8_t>> m_path3MaskedFifo;
++    std::deque<std::vector<uint8_t>> m_path3MaskedFifo;
+ 
+     struct PendingTransfer
+     {
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index 2ded06e..e7d2c55 100644
+index 2ded06e..1fe37af 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -10,6 +10,18 @@
@@ -174,11 +243,12 @@ index 2ded06e..e7d2c55 100644
                    EeEvent{EeEventType::Alarm, static_cast<uint32_t>(id), 0});
      return id;
  }
-@@ -1358,6 +1371,17 @@ uint32_t EeScheduler::setGsVSyncCallback(uint32_t callback, uint32_t gp, uint32_
+@@ -1358,6 +1371,18 @@ uint32_t EeScheduler::setGsVSyncCallback(uint32_t callback, uint32_t gp, uint32_
  
  void EeScheduler::completeVSync(uint64_t tick)
  {
 +    g_kofVsync.store(tick, std::memory_order_relaxed);
++    m_runtime.gs().tampilVsync();
 +    static const bool kofDaftar = std::getenv("KOF_THREAD") != nullptr;
 +    if (kofDaftar && tick % 60u == 0u)
 +    {
@@ -192,7 +262,7 @@ index 2ded06e..e7d2c55 100644
      assertExecutor();
      std::vector<int> completed;
      for (const auto &[id, candidate] : m_threads)
-@@ -1668,6 +1692,7 @@ void EeScheduler::makeRunning(GuestThread &item)
+@@ -1668,6 +1693,7 @@ void EeScheduler::makeRunning(GuestThread &item)
  
  void EeScheduler::makeDormant(GuestThread &item)
  {
@@ -200,7 +270,7 @@ index 2ded06e..e7d2c55 100644
      removeReady(item);
      removeFromWaitObject(item);
      item.status = EeThreadStatus::Dormant;
-@@ -1809,7 +1834,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1809,7 +1835,7 @@ void EeScheduler::processDueDeadlines()
          std::chrono::steady_clock::time_point pacingDeadline{};
          {
              std::unique_lock lock(m_eventMutex);
@@ -209,7 +279,7 @@ index 2ded06e..e7d2c55 100644
              for (const ScheduledEvent &item : m_deadlines)
              {
                  if (item.deadlineCycle <= m_eeCycle &&
-@@ -1828,7 +1853,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1828,7 +1854,7 @@ void EeScheduler::processDueDeadlines()
  
              if (now < pacingDeadline)
              {
@@ -218,7 +288,7 @@ index 2ded06e..e7d2c55 100644
                                       { return !m_events.empty() ||
                                                m_stopRequested.load(std::memory_order_acquire); });
                  if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
-@@ -1838,7 +1863,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1838,7 +1864,7 @@ void EeScheduler::processDueDeadlines()
                  }
              }
  
@@ -227,7 +297,7 @@ index 2ded06e..e7d2c55 100644
              auto firstFuture = std::partition(m_deadlines.begin(), m_deadlines.end(),
                                                [this, pacedNow](const ScheduledEvent &item)
                                                { return item.deadlineCycle <= m_eeCycle &&
-@@ -1879,7 +1904,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1879,7 +1905,7 @@ void EeScheduler::processDueDeadlines()
                  // time) is re-anchored to now. Chaining from the missed deadline would leave a
                  // backlog of past deadlines that fire back-to-back once the load drops, running
                  // the game faster than real time until the debt is repaid.
@@ -236,7 +306,7 @@ index 2ded06e..e7d2c55 100644
                  const auto hostBase = (now - scheduled.hostDeadline > kVBlankPeriod) ? now : scheduled.hostDeadline;
                  scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
                                hostBase + kVBlankDuration,
-@@ -2062,7 +2087,7 @@ void EeScheduler::waitForEvent()
+@@ -2062,7 +2088,7 @@ void EeScheduler::waitForEvent()
      }
      if (hasTimerDeadline)
      {
@@ -245,7 +315,7 @@ index 2ded06e..e7d2c55 100644
          if (timerHostDeadline < hostDeadline)
          {
              deadlineCycle = m_eeCycle + timerCycles;
-@@ -2070,7 +2095,7 @@ void EeScheduler::waitForEvent()
+@@ -2070,7 +2096,7 @@ void EeScheduler::waitForEvent()
          }
      }
  
@@ -350,8 +420,193 @@ index 010bda4..ef8ca49 100644
      if (!m_async)
      {
          SubmitNow(batch);
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+index 9281d5f..f5a3843 100644
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -524,6 +524,14 @@ GSPresentationRequest GS::buildPresentationRequestUnlocked() const
+     return request;
+ }
+ 
++void GS::tampilVsync()
++{
++    if (!m_hemat)
++        return;
++    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
++    m_backend->Tampil(buildPresentationRequestUnlocked());
++}
++
+ void GS::latchHostPresentationFrame()
+ {
+     GSPresentationRequest request{};
+@@ -1068,6 +1076,45 @@ void GS::writeRegister(uint8_t regAddr, uint64_t value)
+ 
+ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+ {
++    // Register keadaan yang ditulis ulang dengan nilai sama tidak mengubah apa pun: lewati seluruhnya.
++    if (m_hemat && regAddr < 0x50u)
++    {
++        switch (regAddr)
++        {
++        case GS_REG_CLAMP_1: case GS_REG_CLAMP_2: case GS_REG_TEX1_1: case GS_REG_TEX1_2: case GS_REG_XYOFFSET_1: case GS_REG_XYOFFSET_2:
++        case GS_REG_SCISSOR_1: case GS_REG_SCISSOR_2: case GS_REG_ALPHA_1: case GS_REG_ALPHA_2: case GS_REG_TEST_1: case GS_REG_TEST_2:
++        case GS_REG_FBA_1: case GS_REG_FBA_2: case GS_REG_FRAME_1: case GS_REG_FRAME_2: case GS_REG_ZBUF_1: case GS_REG_ZBUF_2:
++        case GS_REG_TEXA: case GS_REG_FOGCOL: case GS_REG_PABE: case GS_REG_COLCLAMP: case GS_REG_DTHE: case GS_REG_DIMX:
++        case GS_REG_MIPTBP1_1: case GS_REG_MIPTBP1_2: case GS_REG_MIPTBP2_1: case GS_REG_MIPTBP2_2:
++            if (m_regAda[regAddr] && m_regLama[regAddr] == value)
++                return;
++            m_regAda[regAddr] = true;
++            m_regLama[regAddr] = value;
++            m_keadaanBerubah = true;
++            break;
++        case GS_REG_TEX0_1: case GS_REG_TEX0_2: // CLUT tetap harus dimuat ulang walau nilainya sama
++            if (!m_regAda[regAddr] || m_regLama[regAddr] != value)
++                m_keadaanBerubah = true;
++            m_regAda[regAddr] = true;
++            m_regLama[regAddr] = value;
++            break;
++        case GS_REG_TEX2_1: case GS_REG_TEX2_2:
++            m_regAda[GS_REG_TEX0_1 + (regAddr - GS_REG_TEX2_1)] = false;
++            m_keadaanBerubah = true;
++            break;
++        case GS_REG_PRIM:
++            if (value != m_primLama)
++                m_keadaanBerubah = true;
++            m_primLama = value;
++            break;
++        case GS_REG_RGBAQ: case GS_REG_ST: case GS_REG_UV: case GS_REG_XYZF2: case GS_REG_XYZ2: case GS_REG_XYZF3: case GS_REG_XYZ3: case GS_REG_FOG:
++        case GS_REG_TEXFLUSH:
++            break;
++        default:
++            m_keadaanBerubah = true;
++            break;
++        }
++    }
+     const bool interestingReg =
+         regAddr == GS_REG_PRIM ||
+         regAddr == GS_REG_RGBAQ ||
+@@ -1527,6 +1574,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+ 
+ void GS::vertexKick(bool drawing)
+ {
++    m_noTitik[m_vtxCount % kMaxVerts] = ++m_noKini;
+     ++m_vtxCount;
+     ++m_vtxIndex;
+ 
+@@ -1573,7 +1621,22 @@ void GS::vertexKick(bool drawing)
+     if (m_vtxCount < needed)
+         return;
+ 
+-    if (drawing && m_backend)
++    if (drawing && m_backend && m_hemat)
++    {
++        if (m_keadaanBerubah)
++        {
++            m_backend->Keadaan(buildDrawBatch(0).state);
++            m_keadaanBerubah = false;
++        }
++        const bool strip = m_prim.type == GS_PRIM_TRISTRIP;
++        m_backend->Prim(m_vtxQueue, needed, m_prim.type, strip && m_noTitik[0] == m_noAkhir[0] && m_noTitik[1] == m_noAkhir[1]);
++        if (strip)
++        {
++            m_noAkhir[0] = m_noTitik[1];
++            m_noAkhir[1] = m_noTitik[2];
++        }
++    }
++    else if (drawing && m_backend)
+     {
+         GSPrimitiveBatch batch = buildDrawBatch(needed);
+         updatePreferredDisplaySourceForDraw(batch);
+@@ -1596,6 +1659,8 @@ void GS::vertexKick(bool drawing)
+     case GS_PRIM_TRISTRIP:
+         m_vtxQueue[0] = m_vtxQueue[1];
+         m_vtxQueue[1] = m_vtxQueue[2];
++        m_noTitik[0] = m_noTitik[1];
++        m_noTitik[1] = m_noTitik[2];
+         m_vtxCount = 2;
+         break;
+     case GS_PRIM_TRIFAN:
+@@ -1659,6 +1724,9 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
+     }
+ 
+     m_backend = std::move(backend);
++    m_hemat = m_backend->Hemat();
++    m_keadaanBerubah = true;
++    std::fill(std::begin(m_regAda), std::end(m_regAda), false);
+     m_backend->Initialize(m_localMemoryStorage, m_localMemorySize);
+ }
+ 
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 95f0c19..697cd94 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -2296,6 +2296,23 @@ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
+         m_gifArbiter->drain();
+ }
+ 
++// MSKPATH3 dibuka: hanya paket berikutnya yang pasti jalan; sisanya menyusul bila topeng tetap terbuka
++// (FLUSHA atau akhir data VIF1). Game yang membuka-menutup topeng per tekstur bergantung pada ini.
++void PS2Memory::lepasSatuPath3()
++{
++    if (m_path3MaskedFifo.empty())
++        return;
++    const std::vector<uint8_t> paket = std::move(m_path3MaskedFifo.front());
++    m_path3MaskedFifo.pop_front();
++    if (m_gifArbiter)
++    {
++        m_gifArbiter->submit(GifPathId::Path3, paket.data(), static_cast<uint32_t>(paket.size()), false);
++        m_gifArbiter->drain();
++    }
++    else if (m_gifPacketCallback)
++        m_gifPacketCallback(paket.data(), static_cast<uint32_t>(paket.size()));
++}
++
+ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool drainImmediately, bool path2DirectHl)
+ {
+     if (!data || sizeBytes < 16)
+@@ -2305,7 +2322,39 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
+     {
+         if (m_path3Masked)
+         {
+-            m_path3MaskedFifo.emplace_back(data, data + sizeBytes);
++            // Topeng PATH3 berlaku di batas EOP: simpan per paket supaya tiap pembukaan melepas satu paket saja.
++            uint32_t awal = 0u, pos = 0u;
++            while (pos + 16u <= sizeBytes)
++            {
++                uint64_t tag;
++                std::memcpy(&tag, data + pos, 8);
++                const uint32_t nloop = tag & 0x7FFFu, flg = (tag >> 58) & 3u;
++                uint32_t nreg = (tag >> 60) & 15u;
++                if (nreg == 0u)
++                    nreg = 16u;
++                const uint64_t isi = flg == 0u ? uint64_t(nloop) * nreg * 16u : flg == 1u ? ((uint64_t(nloop) * nreg + 1u) & ~1ull) * 8u : uint64_t(nloop) * 16u;
++                pos = static_cast<uint32_t>(std::min<uint64_t>(sizeBytes, pos + 16u + isi));
++                if ((tag >> 15) & 1u)
++                {
++                    m_path3MaskedFifo.emplace_back(data + awal, data + pos);
++                    awal = pos;
++                }
++            }
++            if (awal < sizeBytes && !m_path3MaskedFifo.empty())
++            {
++                // Sisa tanpa EOP hanya bantalan (tag kosong) di KOF; tag berisi tetap disimpan sebagai paket sendiri.
++                bool kosong = true;
++                for (uint32_t i = awal; i + 16u <= sizeBytes && kosong; i += 16u)
++                {
++                    uint64_t lo;
++                    std::memcpy(&lo, data + i, 8);
++                    kosong = lo == 0u;
++                }
++                if (!kosong)
++                    m_path3MaskedFifo.emplace_back(data + awal, data + sizeBytes);
++            }
++            else if (awal < sizeBytes)
++                m_path3MaskedFifo.emplace_back(data + awal, data + sizeBytes);
+             return;
+         }
+         flushMaskedPath3Packets(false);
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..862a8b6 100644
+index e60e0ba..1bf556c 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1056,8 +1056,10 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
@@ -393,8 +648,40 @@ index e60e0ba..862a8b6 100644
      return ctx->pc == fallthroughPc;
  }
  
+@@ -2445,6 +2449,9 @@ void PS2Runtime::HandleIntegerOverflow(R5900Context *ctx)
+     raiseCop0Exception(ctx, EXCEPTION_INTEGER_OVERFLOW);
+ }
+ 
++// Diisi host bila punya perender sendiri (gsvk).
++std::unique_ptr<GSRasterBackend> (*g_buatPerender)() = nullptr;
++
+ void PS2Runtime::run()
+ {
+     m_stopRequested.store(false, std::memory_order_relaxed);
+@@ -2474,7 +2481,10 @@ void PS2Runtime::run()
+     // drawing on the game thread.
+     {
+         const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
+-        if (!asyncSetting || asyncSetting[0] != '0')
++        std::unique_ptr<GSRasterBackend> khusus = g_buatPerender ? g_buatPerender() : nullptr;
++        if (khusus)
++            m_gs.setRasterBackend(std::move(khusus));
++        else if (!asyncSetting || asyncSetting[0] != '0')
+         {
+             auto backend = std::make_unique<GSCpuBackend>();
+             backend->SetAsync(true);
+@@ -2541,7 +2551,8 @@ void PS2Runtime::run()
+         });
+         uint32_t presentWidth = FB_WIDTH;
+         uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
+-        UploadFrame(frameTex, this, presentWidth, presentHeight);
++        if (!m_gs.tampilSendiri())
++            UploadFrame(frameTex, this, presentWidth, presentHeight);
+ 
+         BeginDrawing();
+         ClearBackground(BLACK);
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-index f872edd..1198ab8 100644
+index f872edd..4786cc3 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 @@ -2,6 +2,8 @@
@@ -406,7 +693,25 @@ index f872edd..1198ab8 100644
  enum VIFCmd : uint8_t
  {
      VIF_NOP = 0x00,
-@@ -477,6 +479,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -142,6 +144,8 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
+         }
+         else if (opcode == VIF_FLUSHE || opcode == VIF_FLUSH || opcode == VIF_FLUSHA)
+         {
++            if (opcode == VIF_FLUSHA)
++                flushMaskedPath3Packets(); // hanya bila topeng terbuka
+             continue;
+         }
+         else if (opcode == VIF_STMASK)
+@@ -387,7 +391,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+             const bool wasMasked = m_path3Masked;
+             m_path3Masked = (imm & 0x8000u) != 0u;
+             if (wasMasked && !m_path3Masked)
+-                flushMaskedPath3Packets();
++                lepasSatuPath3();
+             continue;
+         }
+         else if (opcode == VIF_MARK)
+@@ -477,6 +481,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                  if (pos + copyBytes <= sizeBytes)
                  {
                      std::memcpy(m_vu1Code + destAddr, data + pos, copyBytes);
@@ -414,6 +719,12 @@ index f872edd..1198ab8 100644
                      markVU1CodeModified();
                  }
              }
+@@ -780,4 +785,5 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+             continue;
+         }
+     }
++    flushMaskedPath3Packets(); // akhir data dengan topeng terbuka: sisa PATH3 boleh jalan
+ }
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 index f19e281..2973a41 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp

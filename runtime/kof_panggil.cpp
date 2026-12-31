@@ -14,8 +14,9 @@ bool kofLewati()
     static const uint64_t batas = std::getenv("KOF_LEWATI") ? uint64_t(std::atof(std::getenv("KOF_LEWATI")) * 60) : 0;
     // KOF_HANYA=detik: di antara potret hanya 4 frame terakhir sebelum kelipatan detik itu yang digambar.
     static const uint64_t hanya = std::getenv("KOF_HANYA") ? uint64_t(std::atof(std::getenv("KOF_HANYA")) * 60) : 0;
+    static const uint64_t lebar = std::getenv("KOF_LEBAR") ? std::strtoull(std::getenv("KOF_LEBAR"), nullptr, 10) : 4;
     const uint64_t v = g_kofVsync.load(std::memory_order_relaxed);
-    return v < batas || (hanya && v % hanya < hanya - 4);
+    return v < batas || (hanya && v % hanya < hanya - lebar);
 }
 bool kofTurbo() { static const bool t = std::getenv("KOF_TURBO") != nullptr; return t || kofLewati(); }
 #endif

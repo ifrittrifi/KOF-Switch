@@ -16,6 +16,7 @@
 #include <vector>
 
 extern std::atomic<uint64_t> g_kofVsync;
+static const bool g_simPotret = std::getenv("KOF_GSCPU") == nullptr;   // potret diurus layar_sim.cpp
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -44,7 +45,7 @@ unsigned held()
 void shot(double t)
 {
     char name[512];
-    std::snprintf(name, sizeof name, "%s/%06.1f.ppm", g_dir.c_str(), t);
+    std::snprintf(name, sizeof name, "%s/%07.2f.ppm", g_dir.c_str(), t);
     FILE *f = std::fopen(name, "wb");
     if (!f) return;
     const int w = std::min<int>(g_tex.w, int(g_src.width)), h = std::min<int>(g_tex.h, int(g_src.height));
@@ -93,7 +94,7 @@ void BeginDrawing() {}
 void ClearBackground(Color) {}
 void EndDrawing()
 {
-    if (g_every > 0 && now() >= g_nextShot) { shot(now()); while (g_nextShot <= now()) g_nextShot += g_every; }   // g_vNext
+    if (g_every > 0 && !g_simPotret && now() >= g_nextShot) { shot(now()); while (g_nextShot <= now()) g_nextShot += g_every; }   // g_vNext
     g_next += std::chrono::microseconds(16667);
     if (g_next < Clock::now()) g_next = Clock::now(); else std::this_thread::sleep_until(g_next);
 }
