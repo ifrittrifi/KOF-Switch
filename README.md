@@ -4,7 +4,7 @@ The King of Fighters 2006 (PS2, SLUS-21365, NTSC-U) untuk Nintendo Switch: rekom
 **Repo ini berisi kode game dan harus tetap privat.**
 
 ## Pasang
-1. Ambil `KOF-Switch.nro` dari Actions > NRO > artefak KOF-Switch. Simpan `.map.gz`-nya (untuk membaca log bila jatuh).
+1. Ambil `KOF-Switch.nro` dari Actions > `no-cache-build` (cepat, hanya yang berubah) atau `full-build` (semua dari nol) > artefak KOF-Switch. Simpan `.map.gz`-nya (untuk membaca log bila jatuh).
 2. Salin NRO ke `/switch/KOF-Switch/`, dan **isi disc** (SLUS_213.65, SYSTEM.CNF, *.AFS, *.SFD, folder MODULES) ke `/switch/KOF-Switch/disc/`.
 3. Jalankan dari hbmenu dalam mode aplikasi (tahan R saat membuka sebuah game), bukan dari album.
 

@@ -1,13 +1,17 @@
-# Bangun KOF-Switch.nro. Hasil: artefak KOF-Switch (.nro + .map.gz dari kompilasi yang sama).
-name: NRO
-# Dijalankan manual oleh pemilik: Actions > NRO > Run workflow.
+# Job bersama untuk full-build.yml dan no-cache-build.yml (tidak dijalankan sendiri).
+#  incremental=false: semua dikompilasi dari nol, lalu objeknya disimpan ke cache.
+#  incremental=true : objek dipulihkan dari cache; hanya sumber yang berubah dikompilasi ulang.
+# Hasil: artefak KOF-Switch (.nro + .map.gz dari kompilasi yang sama).
+name: _build
 on:
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      incremental:
+        description: pakai objek dari cache
+        type: boolean
+        required: true
 permissions:
   contents: read
-concurrency:
-  group: nro
-  cancel-in-progress: true
 jobs:
   nro:
     runs-on: ubuntu-24.04
@@ -30,6 +34,7 @@ jobs:
       - name: SDK Mesa Horizon (dicek SHA-256)
         run: sh mb/tools/fetch-sdk.sh "$RUNNER_TEMP/sdk" | tail -n1 >> "$GITHUB_ENV"
       - name: Pulihkan cache objek
+        if: ${{ inputs.incremental }}
         uses: actions/cache/restore@v4
         with: {path: ccache, key: "kof-obj-${{ github.run_id }}", restore-keys: kof-obj-}
       - name: Runtime, perender, host (cepat, lebih dulu)

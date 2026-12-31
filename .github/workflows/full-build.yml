@@ -1,0 +1,14 @@
+# Build penuh: semua dikompilasi dari nol.
+name: full-build
+on:
+  workflow_dispatch:   # hanya manual
+permissions:
+  contents: read
+concurrency:
+  group: nro
+  cancel-in-progress: true
+jobs:
+  build:
+    uses: ./.github/workflows/_build.yml
+    with:
+      incremental: false
