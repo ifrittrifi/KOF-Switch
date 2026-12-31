@@ -21,6 +21,7 @@ B/A/Y/X = silang/bulat/kotak/segitiga menurut letak. **R3 = jurus bintang 3, L3 
 | regen_stamina | 10 | persen dari meteran tenaga penuh (3 bintang) tiap detik |
 | regen_guard | 20 | persen dari meteran pertahanan tiap detik |
 | r3_bintang3, l3_bintang2 | true | tombol pintas jurus |
+| l3_chae_selalu_serang | true | bintang 2 Chae Lim lewat L3 selalu menyerang; `false` = jurus balasan seperti aslinya |
 
 ## Susunan
 `gsvk/` perender GS umum (bisa dipakai game PS2 lain) · `profil/kof/` jalan pintas khusus game ini · `runtime/` panggilan langsung, VU1, cheat ·

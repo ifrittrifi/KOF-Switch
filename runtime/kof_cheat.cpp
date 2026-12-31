@@ -12,7 +12,7 @@ void sub_0037F900_0x37f900(uint8_t *, R5900Context *, PS2Runtime *);
 
 namespace {
 struct Atur {
-    bool buka = true, r3 = true, l3 = true;
+    bool buka = true, r3 = true, l3 = true, chae = true;
     float darah = 5, stamina = 10, tahan = 20;   // persen dari maksimum per detik; 0 = mati
 };
 const char kBawaan[] =
@@ -31,7 +31,9 @@ const char kBawaan[] =
     "\n"
     "; stik kanan ditekan = jurus bintang 3, stik kiri ditekan = jurus bintang 2 (true / false)\n"
     "r3_bintang3 = true\n"
-    "l3_bintang2 = true\n";
+    "l3_bintang2 = true\n"
+    "; bintang 2 Chae Lim aslinya jurus balasan (baru menyerang bila dipukul). true = lewat L3 selalu menyerang\n"
+    "l3_chae_selalu_serang = true\n";
 
 Atur baca()
 {
@@ -59,6 +61,7 @@ Atur baca()
         else if (n == "regen_guard") regen(a.tahan);
         else if (n == "r3_bintang3") a.r3 = nyala;
         else if (n == "l3_bintang2") a.l3 = nyala;
+        else if (n == "l3_chae_selalu_serang") a.chae = nyala;
     }
     if (f) std::fclose(f);
     std::printf("[cheat] unlock=%d health=%.1f%% stamina=%.1f%% guard=%.1f%% per detik, r3=%d l3=%d\n", a.buka, a.darah,
@@ -69,7 +72,7 @@ const Atur &atur() { static const Atur a = baca(); return a; }
 
 constexpr uint32_t kPemain = 0x817DC0, kLangkah = 0x1C0;    // darah +BC/+C0, tahan +C4/+C5, persen +C6, stok +C8/+C9
 constexpr uint32_t kKomputer = 0x8190D0;                     // [i] != 0: pemain i digerakkan komputer
-struct Minta { int sisa = 0; uint32_t bintang = 0; bool lama[2]{}, dibuka = false; } g_minta[2];   // tombol pintas jurus per pemain
+struct Minta { int sisa = 0; uint32_t bintang = 0; bool lama[2]{}, dibuka = false; int balas = 0, tunggu = 0; } g_minta[2];   // tombol pintas jurus per pemain
 float g_sisaStok[2], g_sisaTahan[2];     // pecahan yang belum genap 1 satuan meteran
 
 // Tabel karakter: 38 baris x 0x30 bait sesudah nama; bait 0 = terbuka, 1 = profil, sisanya warna.
@@ -178,7 +181,7 @@ void kofKaitPerintah(uint8_t *m, R5900Context *ctx, PS2Runtime *rt)
     if (jadi) {
         std::printf("[cheat] bintang %u: pemain %u tabel %x jurus %u%s\n", bintang, i + 1, c.tabel, m[(kofBaca<uint32_t>(m, cmd + 0x48) + 12) & PS2_RAM_MASK],
                     kofBaca<uint32_t>(m, cmd + 0x48) < 0x80000 ? " (langsung)" : "");
-        g_minta[i].sisa = 0; return;
+        g_minta[i].sisa = 0; g_minta[i].balas = c.tabel == 0x6E5710 && bintang == 2 ? 120 : 0; g_minta[i].tunggu = 0; return;
     }
     if (g_minta[i].sisa == 1) {
         const uint32_t o = kofBaca<uint32_t>(m, kPemain + i * kLangkah - 0x40);
@@ -202,6 +205,14 @@ void kofCheat(uint8_t *m, uint64_t vsync)
             t.lama[b] = kini[b];
         }
         const uint32_t p = kPemain + i * kLangkah;
+        if (t.balas && --t.balas && a.chae) {
+            // Furious Feet of the Phoenix menunggu di 0x34DF90 sampai bit 0x10000 (kena pukul) menyala di +38.
+            const uint32_t o = kofBaca<uint32_t>(m, p - 0x40);
+            if (o && kofBaca<uint32_t>(m, o) == 0x34DF90u && ++t.tunggu >= 10) {
+                kofTulis<uint32_t>(m, o + 0x38, kofBaca<uint32_t>(m, o + 0x38) | 0x10000u);
+                t.balas = 0;
+            }
+        }
         const float penuh = kofBaca<float>(m, p + 0xC0); float d = kofBaca<float>(m, p + 0xBC);
         if (kofBaca<uint32_t>(m, kKomputer + i * 4) || penuh != 200.0f || !(d > 0)) continue;
         if (d < penuh) kofTulis<float>(m, p + 0xBC, std::min(penuh, d + penuh * a.darah / 6000));
