@@ -10,6 +10,8 @@
   itu saja, bukan menyalin secara total. Setiap bagian yang disalin dicatat di bawah ini beserta alasannya (GPLv3).
 - Cheat: unlock semua, regen darah, regen stamina, R3 = skill bintang 3 dan L3 = skill bintang 2 untuk semua karakter; diatur lewat config.ini.
 - Uji di simulasi sampai 2 ronde gameplay sebelum NRO.
+- Build NRO hanya lewat workflow GitHub Actions (`.github/workflows/nro.yml`), bukan build lokal.
+- L3/R3 memanggil nomor jurus langsung, bukan meniru kombinasi tombol. Nilai regen = persen dari maksimum per detik; `false` = mati.
 - Repo privat: berisi kode game.
 
 ## Bagian yang disalin dari celosia-nx
