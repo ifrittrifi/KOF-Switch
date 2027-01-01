@@ -34,6 +34,7 @@ struct Profil final : GsvkProfil {
         m_adegan = !m_tanding && g_kofAdegan.load(std::memory_order_relaxed) && m_tanpaLatar > 2 && m_tanpaMuat > 2;
         return g_kofLayarLebar.load(std::memory_order_relaxed);
     }
+    bool tigaDimensiUtuh() const override { return m_tanding; }
     const P *susun(const Bidang &b, int &n) override { return m_tanding ? tanding(b, n) : m_adegan ? adegan(b, n) : menu(b, n); }
     // Pembuka Story: latar 3D selebar layar, teks di tengah.
     const P *adegan(const Bidang &b, int &n)

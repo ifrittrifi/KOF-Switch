@@ -33,6 +33,8 @@ struct GsvkProfil {
     // (A > B = dicerminkan); primitif dipotong pada batasnya, dan satu bagian boleh dipakai beberapa kali untuk menyambung latar.
     // n = 0: gambar apa adanya (adegan 3D yang sudut pandangnya sudah dilebarkan game, efek layar penuh).
     struct Potong { float a, b, A, B; };
+    // true = selama frame ini primitif di belakang bidang Z terdepan tidak pernah diubah susun(), jadi tidak perlu ditanyakan satu per satu.
+    virtual bool tigaDimensiUtuh() const { return false; }
     struct Bidang { float x0, y0, x1, y1, z; bool depan, tekstur, dariLayar, sprite; };    // z mentah GS; depan: di bidang Z terdepan (2D)
     virtual const Potong *susun(const Bidang &, int &n) { n = 0; return nullptr; }
 };

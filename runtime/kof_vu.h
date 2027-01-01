@@ -125,10 +125,31 @@ VI V4 muat(const uint8_t *m, int32_t a) { V4 v; std::memcpy(&v, m + ((uint32_t(a
 template <int D> VI void simpan(uint8_t *m, int32_t a, V4 v)
 {
     uint8_t *p = m + ((uint32_t(a) * 16u) & 0x3FF0u);
+#if defined(__aarch64__)
+    // Sebagian lajur: tulis lajur itu saja, tanpa membaca isi lama.
+    const int32x4_t x = (int32x4_t)v; int32_t *const q = reinterpret_cast<int32_t *>(p);
+    if constexpr (D == 8) { vst1q_lane_s32(q, x, 0); return; }
+    else if constexpr (D == 4) { vst1q_lane_s32(q + 1, x, 1); return; }
+    else if constexpr (D == 2) { vst1q_lane_s32(q + 2, x, 2); return; }
+    else if constexpr (D == 1) { vst1q_lane_s32(q + 3, x, 3); return; }
+    else if constexpr (D == 12) { vst1_s32(q, vget_low_s32(x)); return; }
+    else if constexpr (D == 14) { vst1_s32(q, vget_low_s32(x)); vst1q_lane_s32(q + 2, x, 2); return; }
+#endif
     if constexpr (D != 15) { V4 o; std::memcpy(&o, p, 16); v = campur<D>(o, v); }
     std::memcpy(p, &v, 16);
 }
 VI int32_t muati(const uint8_t *m, int32_t a, int k) { int16_t v; std::memcpy(&v, m + ((uint32_t(a) * 16u) & 0x3FF0u) + k * 4, 2); return v; }
+// 3 = lajur y, z, w nol; 2 = lajur z, w nol; selain itu 0.
+VI unsigned bobotNol(V4 w)
+{
+#if defined(__aarch64__)
+    const uint64_t n = vget_lane_u64(vreinterpret_u64_u16(vmovn_u32(vceqzq_f32((float32x4_t)w))), 0) >> 16;
+    return n == 0xFFFFFFFFFFFFull ? 3u : (n >> 16) == 0xFFFFFFFFull ? 2u : 0u;
+#else
+    const int n = _mm_movemask_ps(_mm_cmpeq_ps((__m128)w, _mm_setzero_ps())) >> 1;
+    return n == 7 ? 3u : n >> 1 == 3 ? 2u : 0u;
+#endif
+}
 VI V4 dari_int(int32_t x) { return (V4)I4{x, x, x, x}; }
 VI int32_t i16(int32_t x) { return int16_t(x); }
 VI float bagi(float a, float b)

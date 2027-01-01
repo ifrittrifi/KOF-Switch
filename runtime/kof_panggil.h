@@ -2,6 +2,7 @@
 #pragma once
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
+#include "kof_panas.h"
 
 #define KOF_INLINE static inline __attribute__((always_inline))
 #define KOF_DUGA(x) __builtin_expect(!!(x), 1)
@@ -92,12 +93,21 @@ template <class T> KOF_INLINE void kofTulis(uint8_t *m, uint32_t a, T v) { __bui
 #define FAST_WRITE64(a, v) kofTulis<uint64_t>(rdram, (uint32_t)(a), (uint64_t)(v))
 #define FAST_WRITE128(a, v) kofTulis<__m128i>(rdram, (uint32_t)(a), (v))
 
-// Satu uji untuk RAM biasa (0x00-0x01FFFFFF) dan cerminnya tanpa cache (0x20-0x21FFFFFF).
-// Selain itu (scratchpad, register, KSEG) masuk jalur lambat yang tidak inline.
+// Satu uji untuk RAM biasa (0x00-0x01FFFFFF). Topengnya muat langsung di instruksi tst, dan alamat yang lulus sudah pasti di
+// dalam RAM sehingga tidak perlu di-AND lagi. Cermin tanpa cache (0x20-0x21FFFFFF), scratchpad, register, dan KSEG masuk
+// jalur lambat yang tidak inline; cermin dan scratchpad diselesaikan di sana tanpa memanggil runtime.
 #define KOF_LAMBAT __attribute__((noinline, cold))
-KOF_INLINE bool kofRam(uint32_t a) { return KOF_DUGA((a & 0xDE000000u) == 0u); }
+extern uint8_t *g_kofScratch;
+KOF_INLINE bool kofRam(uint32_t a) { return KOF_DUGA((a & 0xFE000000u) == 0u); }
+template <class T> KOF_INLINE uint8_t *kofDekat(uint8_t *rdram, uint32_t a)
+{
+    if ((a & 0xDE000000u) == 0u) return rdram + (a & PS2_RAM_MASK);
+    if (a - 0x70000000u < 0x4000u && (a & (sizeof(T) - 1u)) == 0u) return g_kofScratch + (a - 0x70000000u);
+    return nullptr;
+}
 template <class T> KOF_LAMBAT T kofBacaL(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, uint32_t a)
 {
+    if (const uint8_t *p = kofDekat<T>(rdram, a)) { T v; __builtin_memcpy(&v, p, sizeof v); return v; }
     if (!PS2Runtime::isSpecialAddress(a)) return kofBaca<T>(rdram, a);
     if constexpr (sizeof(T) == 1) return rt->Load8(rdram, ctx, a);
     else if constexpr (sizeof(T) == 2) return rt->Load16(rdram, ctx, a);
@@ -107,6 +117,8 @@ template <class T> KOF_LAMBAT T kofBacaL(uint8_t *rdram, R5900Context *ctx, PS2R
 }
 template <class T> KOF_LAMBAT void kofTulisL(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, uint32_t a, T v)
 {
+    if constexpr (sizeof(T) != 4)                        // tulis 32 bit ke scratchpad juga memeriksa DMA yang selesai: lewat runtime
+        if (uint8_t *p = kofDekat<T>(rdram, a)) { __builtin_memcpy(p, &v, sizeof v); return; }
     if (!PS2Runtime::isSpecialAddress(a)) return kofTulis<T>(rdram, a, v);
     if constexpr (sizeof(T) == 1) rt->Store8(rdram, ctx, a, v);
     else if constexpr (sizeof(T) == 2) rt->Store16(rdram, ctx, a, v);
@@ -116,11 +128,12 @@ template <class T> KOF_LAMBAT void kofTulisL(uint8_t *rdram, R5900Context *ctx, 
 }
 template <class T> KOF_INLINE T kofR(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, uint32_t a)
 {
-    return kofRam(a) ? kofBaca<T>(rdram, a) : kofBacaL<T>(rdram, ctx, rt, a);
+    if (kofRam(a)) { T v; __builtin_memcpy(&v, rdram + a, sizeof v); return v; }
+    return kofBacaL<T>(rdram, ctx, rt, a);
 }
 template <class T> KOF_INLINE void kofW(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, uint32_t a, T v)
 {
-    if (kofRam(a)) kofTulis<T>(rdram, a, v); else kofTulisL<T>(rdram, ctx, rt, a, v);
+    if (kofRam(a)) __builtin_memcpy(rdram + a, &v, sizeof v); else kofTulisL<T>(rdram, ctx, rt, a, v);
 }
 #undef READ8
 #undef READ16

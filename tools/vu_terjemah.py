@@ -110,6 +110,30 @@ def atas(u):
 BR={'b','bal','jr','jalr','ib','ibz'}
 PERLU_LUAR={'mac':False,'clip':False}     # ada titik masuk (program mana pun) yang membaca flag warisan
 LAPOR={'mac':False,'clip':False}
+# Kulit: matriks gabungan = jumlah 4 tulang x bobot, dihitung penuh untuk tiap titik walau bobotnya nol (7 dari 10 titik hanya
+# memakai satu tulang). Blok seperti itu digandakan: bila bobot tulang 2-4 atau 3-4 nol, suku A + X*0 dihapus dan compiler ikut
+# membuang muat dan jepit matriksnya. X selalu terbatas (sudah dijepit), jadi hasilnya sama.
+def kulit(out,a):
+    isi=out[a:];suku={};mati=set()
+    def suku_(b):return re.match(r'(\s*const V4 ux = acc) \+ (?:jepit\()?f\d+\)? \* bc<([123])>\(f(\d+)\);$',b)
+    for n,b in enumerate(isi):
+        m=suku_(b)
+        if m and m[3] not in mati:suku.setdefault(m[3],{}).setdefault(int(m[2]),[]).append(n)
+        m=re.match(r'\s*f(\d+) = campur',b)
+        if m:mati.add(m[1])
+    calon=[r for r,x in suku.items() if all(len(x.get(c,()))>=3 for c in(1,2,3))]
+    if len(calon)!=1:return
+    r=calon[0];x=suku[r]
+    def tanpa(lajur):
+        t=list(isi)
+        for c in lajur:
+            for n in x[c]:t[n]=suku_(t[n])[1]+';'
+        return t
+    del out[a:]
+    out.append('        const unsigned bobot = bobotNol(f%s);'%r)
+    out.append('        if (bobot == 3) {');out.extend(tanpa((1,2,3)))
+    out.append('        } else if (bobot == 2) {');out.extend(tanpa((2,3)))
+    out.append('        } else {');out.extend(isi);out.append('        }')
 def program(idx,A,P,entri):
     N=len(P);D=[]
     for l,u in P:
@@ -405,7 +429,7 @@ def program(idx,A,P,entri):
         return 'goto L%x;'%(A+t) if t in pos else '{ hasil = VU_ASING | 0x%x; goto keluar; }'%((A+t)&0x7ff)
     for k,(b,seq,akhir) in enumerate(blok):
         jepit={};alir(k,KT[k],jepit)
-        off,T,_=J[k];w('L%x: {'%(A+b));tunda=None;kick=None
+        off,T,_=J[k];w('L%x: {'%(A+b));tunda=None;kick=None;awal_isi=len(out)
         def JF(r,i):return ('jepit(f%d)' if r in jepit[i] else 'f%d')%r
         dipakai=set()
         for n,i in enumerate(seq):
@@ -533,6 +557,7 @@ def program(idx,A,P,entri):
                 w('        if (ambil) %s'%('{ %s %s }'%(x,lompat(i+1+lo.im)) if x else lompat(i+1+lo.im)))
                 if y:w('        '+y)
                 w('        '+lompat(i+2))
+        kulit(out,awal_isi)
         w('    }')
     w('keluar:\n    s.acc = acc; s.q = q; s.qn = qn; s.i = I; s.p = p; s.pn = pn; s.cyc = cyc; s.qr = qr; s.pr = pr; s.cw = cw;')
     w('    '+' '.join('s.vf[%d] = f%d;'%(r,r) for r in sorted(wf)))

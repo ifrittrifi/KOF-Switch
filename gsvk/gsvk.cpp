@@ -1,6 +1,11 @@
 // Inti gsvk: perintah GS dari thread game masuk antrean, thread GS menerjemahkannya ke Vulkan.
 // VRAM asli tetap dipegang CPU (unggahan, CLUT, transfer); target gambar dipegang GPU pada `skala` kali resolusi.
 // Alfa target disimpan sebagai min(As/128, 1): faktor blending PS2 langsung menjadi faktor GPU tanpa dual-source.
+#if defined(USE_SSE2NEON)
+#include "sse2neon.h"
+#else
+#include <smmintrin.h>
+#endif
 #include "alat.h"
 #include "vram.h"
 #include "shader_spv.h"
@@ -69,6 +74,8 @@ public:
         uint8_t *p = pesan(J_PRIM, 8 + n * sizeof(GSVertex)); p[0] = uint8_t(n); p[1] = uint8_t(t); p[2] = sambung;
         std::memcpy(p + 8, v, n * sizeof(GSVertex)); terbit();
     }
+    bool BisaStrip() const override { return m_langsung; }
+    bool Strip(const GSStripMentah &r) override { return m_langsung && (m_lewatGs || strip(r)); }
     void Submit(const GSPrimitiveBatch &b) override { Keadaan(b.state); Prim(b.vertices.data(), b.vertexCount, b.state.prim.type, false); }
     void LoadClut(const GSTex0Reg &t, const GSTexClutReg &c) override
     { if (m_langsung) { muatClut(t, c); return; } if (m_uji) m_uji->LoadClut(t, c); uint8_t *p = pesan(J_CLUT, sizeof t + sizeof c); std::memcpy(p, &t, sizeof t); std::memcpy(p + sizeof t, &c, sizeof c); terbit(); }
@@ -704,6 +711,59 @@ private:
             m_strip[0] = m_nV + 1; m_strip[1] = m_nV + 2; m_nV += 3; if (!terlihat) return;
         }
         m_nI += 3; m_kena.gabung({int(x0), int(y0), int(x1) + 1, int(y1) + 1});
+    }
+    // Jalur utama geometri 3D: strip mentah langsung menjadi vertex GPU, tiap titik dihitung dan ditulis tepat sekali. Hasil sama
+    // dengan prim() per segitiga: kotak kena, rentang alfa, dan pembuangan segitiga di luar gunting mengikuti rumus yang sama.
+    bool strip(const GSStripMentah &r)
+    {
+        if (m_siapkan) siapkan();
+        if (m_lewat) return true;
+        if (!m_st.prim.iip || m_st.prim.fst || r.n > 4096) return false;
+        if (m_lebar && m_st.context.frame.fbw == 10) {
+            if (!m_r.profil->tigaDimensiUtuh()) return false;
+            for (uint32_t i = 0; i < r.nSisa; ++i) if (r.sisa[i].z >= m_zDepan) return false;
+            for (uint32_t i = 0; i < r.n; ++i) { uint32_t z; std::memcpy(&z, r.data + i * 48 + 40, 4); if ((r.kabut ? z >> 4 & 0xFFFFFF : z) >= uint32_t(m_zDepan)) return false; }
+            m_petaAkhir = nullptr;
+        }
+        const uint32_t N = r.nSisa + r.n;
+        if (!tempat(N, N * 3)) {
+            if (m_vPakai + N * sizeof(Titik) > VBYTE) { m_vb = ambil(VBYTE, 48); m_vPakai = 0; }
+            if (m_iPakai + N * 6 > IBYTE) { m_ib = ambil(IBYTE); m_iPakai = 0; }
+        }
+        Titik *d = titik(m_nV); uint16_t *ix = reinterpret_cast<uint16_t *>(m_ib.p + m_iPakai) + m_nI; uint16_t *const ix0 = ix; uint32_t no = m_nV;
+        const __m128 tanda = _mm_castsi128_ps(_mm_setr_epi32(0, 0, int(0x80000000u), int(0x80000000u)));
+        // kotak disimpan sebagai {x, y, -x, -y} supaya satu maksimum memberi keempat sisinya
+        const __m128 batas = _mm_setr_ps(float(m_gunting.x0), float(m_gunting.y0), -float(m_gunting.x1 + 1), -float(m_gunting.y1 + 1));
+        __m128 kena = _mm_set1_ps(-1e30f), P0 = kena, P1 = kena; uint32_t a0 = 0, a1 = 0, lo = m_vaMin, hi = m_vaMax, ada = 0;
+        for (uint32_t i = 0; i < r.nSisa; ++i, ++d, ++no) {
+            const GSVertex &v = r.sisa[i]; Titik t; t.x = v.x - m_ox; t.y = v.y - m_oy; t.z = std::min(float(v.z) * m_zk, m_zmaks); t.s = v.s * m_tw; t.t = v.t * m_th; t.q = v.q;
+            t.warna = v.r | uint32_t(v.g) << 8 | uint32_t(v.b) << 16 | uint32_t(v.a) << 24; t.lain = v.fog; *d = t;
+            P0 = P1; P1 = _mm_xor_ps(_mm_setr_ps(t.x, t.y, t.x, t.y), tanda); a0 = a1; a1 = v.a;
+        }
+        const __m128 geser = _mm_setr_ps(m_ox, m_oy, m_ox, m_oy), per16 = _mm_set1_ps(1.0f / 16.0f), kali = _mm_setr_ps(m_tw, m_th, 1.0f, 1.0f), satu = _mm_set1_ps(1.0f);
+        const __m128i m16 = _mm_set1_epi32(0xFFFF), bait = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+        const uint8_t *p = r.data; const bool kb = r.kabut; const uint32_t tetap = r.kabutTetap;
+        for (uint32_t i = 0; i < r.n; ++i, p += 48, ++d, ++no) {
+            __m128 st = _mm_loadu_ps(reinterpret_cast<const float *>(p)); const __m128i w4 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p + 16)), ps = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p + 32));
+            uint64_t h; std::memcpy(&h, p + 40, 8);
+            const __m128 xy = _mm_sub_ps(_mm_mul_ps(_mm_cvtepi32_ps(_mm_and_si128(_mm_shuffle_epi32(ps, 0x44), m16)), per16), geser);       // {x, y, x, y}
+            const float z = std::min((kb ? float(int32_t(h >> 4 & 0xFFFFFF)) : float(uint32_t(h))) * m_zk, m_zmaks);
+            st = _mm_mul_ps(st, kali); { const __m128 nol = _mm_cmpeq_ps(st, _mm_setzero_ps()); const __m128 g = _mm_or_ps(_mm_and_ps(nol, satu), _mm_andnot_ps(nol, st)); st = _mm_shuffle_ps(st, g, 0xE4); }      // Q nol dianggap 1
+            const __m128 zs = _mm_unpacklo_ps(_mm_set_ss(z), st);                                                                          // {z, s, 0, t}
+            const __m128i cf = _mm_unpacklo_epi32(_mm_shuffle_epi8(w4, bait), _mm_cvtsi32_si128(int(kb ? uint32_t(h >> 36 & 255) : tetap)));
+            _mm_storeu_ps(&d->x, _mm_movelh_ps(xy, zs));
+            _mm_storeu_ps(&d->t, _mm_movelh_ps(_mm_shuffle_ps(st, st, 0xE9), _mm_castsi128_ps(cf)));                                       // {t, q, warna, kabut}
+            const __m128 P2 = _mm_xor_ps(xy, tanda); const uint32_t a2 = p[28];
+            if (!(h >> 47 & 1) && r.nSisa + i >= 2) {
+                ++ada; lo = std::min(lo, std::min(a0, std::min(a1, a2))); hi = std::max(hi, std::max(a0, std::max(a1, a2)));
+                const __m128 k = _mm_max_ps(_mm_max_ps(P0, P1), P2);
+                if (_mm_movemask_ps(_mm_cmpge_ps(k, batas)) == 15) { ix[0] = uint16_t(no - 2); ix[1] = uint16_t(no - 1); ix[2] = uint16_t(no); ix += 3; kena = _mm_max_ps(kena, k); }
+            }
+            P0 = P1; P1 = P2; a0 = a1; a1 = a2;
+        }
+        m_nV = no; H.prim += ada; m_vaMin = uint8_t(lo); m_vaMax = uint8_t(hi); m_strip[0] = m_strip[1] = ~0u;
+        if (ix != ix0) { m_nI += uint32_t(ix - ix0); float k[4]; _mm_storeu_ps(k, kena); m_kena.gabung({int(-k[2]), int(-k[3]), int(k[0]) + 1, int(k[1]) + 1}); }
+        return true;
     }
     void sprite(const GSVertex &a, const GSVertex &b)
     {
