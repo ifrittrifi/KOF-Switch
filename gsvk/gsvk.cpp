@@ -49,7 +49,7 @@ struct Kerja {                                       // semua yang menentukan sa
     uint8_t atst, aref, afail, zmau, amin, amax, adaA, isi;
 };
 
-enum Jenis : uint32_t { J_KEADAAN, J_PRIM, J_CLUT, J_TRX, J_DATA, J_TAMPIL, J_HAPUS, J_TULIS, J_BALIK, J_LOMPAT, J_ISI, J_SAMBUNG, J_PAKET };
+enum Jenis : uint32_t { J_KEADAAN, J_PRIM, J_CLUT, J_TRX, J_DATA, J_TAMPIL, J_HAPUS, J_TULIS, J_BALIK, J_LOMPAT, J_ISI, J_SAMBUNG, J_PAKET, J_RUJUK };
 struct Kepala { uint32_t jenis, n; };
 
 class Perender final : public GSRasterBackend {
@@ -86,7 +86,24 @@ public:
         if (m_ujiAda || n > RING / 4) return false;
         const Paket k{olah, siapa, n}; uint8_t *p = pesan(J_PAKET, sizeof k + n); std::memcpy(p, &k, sizeof k); std::memcpy(p + sizeof k, d, n); terbit(); return true;
     }
-    void GambarTunda(const uint8_t *d, uint32_t n) override { antreGambar(d, n); }
+    // Isi yang tetap di RAM game: cukup penunjuknya yang dikirim. Sidik dihitung di thread GS, yang paling longgar.
+    void GambarTunda(const uint8_t *d, uint32_t n, bool tetap) override
+    {
+        if (!tetap || m_ujiAda || n < 1024 || n > (4u << 20)) { antreGambar(d, n); return; }
+        Rujuk r{d, n, 0};
+#ifdef GSVK_UJI_LAMBAT
+        static const bool cek = std::getenv("GSVK_CEKRUJUK") != nullptr; if (cek) r.cek = sidikCepat(d, n) | 1;
+#endif
+        std::memcpy(pesan(J_RUJUK, sizeof r), &r, sizeof r); ++m_rujukKirim; terbit();
+    }
+    uint64_t IsiKirim() const override { const_cast<Perender *>(this)->sebar(); return m_rujukKirim; }
+    void IsiTunggu(uint64_t n) override
+    {
+        if (m_rujukSelesai.load(std::memory_order_acquire) >= n) return;
+        std::unique_lock<std::mutex> l(m_kunci); m_rujukDitunggu.store(n, std::memory_order_seq_cst); m_cv.notify_one();
+        while (m_rujukSelesai.load(std::memory_order_seq_cst) < n) m_cvHabis.wait_for(l, std::chrono::milliseconds(1));
+        m_rujukDitunggu.store(~0ull, std::memory_order_relaxed);
+    }
     void Tuntaskan() override { tuntas(); }
     void UploadImage(const uint8_t *d, uint32_t n) override
     {
@@ -123,6 +140,8 @@ public:
     GSTransferSnapshot GetTransferSnapshot() const override { const_cast<Perender *>(this)->tuntas(); return m_cpu.GetTransferSnapshot(); }
 
 private:
+    struct Rujuk { const uint8_t *d; uint64_t n, cek; };
+    uint64_t m_rujukKirim = 0; std::atomic<uint64_t> m_rujukSelesai{0}, m_rujukDitunggu{~0ull};
     // Gudang isi unggahan. Game PS2 mengirim ulang tekstur yang sama tiap frame; di sini cukup sidiknya yang dihitung ulang.
     struct Isi { uint64_t sidik; uint32_t n; std::atomic<int> pakai{0}; uint64_t kapan; std::unique_ptr<uint8_t[]> d; };
     std::unordered_map<uint64_t, std::unique_ptr<Isi>> m_gudang; size_t m_gudangByte = 0; uint64_t m_gudangJam = 0;
@@ -263,6 +282,12 @@ private:
         case J_DATA: { uint32_t n; std::memcpy(&n, p, 4); data(p + 4, n); break; }
         case J_PAKET: { Paket k; std::memcpy(&k, p, sizeof k); m_langsung = true; k.olah(k.siapa, p + sizeof k, uint32_t(k.n)); m_langsung = false; break; }
         case J_ISI: { Isi *i; std::memcpy(&i, p, sizeof i); isiMasuk(i); i->pakai.fetch_sub(1, std::memory_order_release); break; }
+        case J_RUJUK: {
+            Rujuk r; std::memcpy(&r, p, sizeof r); Isi *i = simpanIsi(r.d, uint32_t(r.n));
+#ifdef GSVK_UJI_LAMBAT
+            if (r.cek) { static uint64_t n = 0, beda = 0; ++n; if ((i->sidik | 1) != r.cek) { ++beda; if (beda < 40) catat("[cekrujuk] beda: %p %llu byte", (const void *)r.d, (unsigned long long)r.n); } if (n % 20000 == 0) catat("[cekrujuk] %llu isi, %llu beda", (unsigned long long)n, (unsigned long long)beda); }
+#endif
+            isiMasuk(i); i->pakai.fetch_sub(1, std::memory_order_release); if (m_rujukSelesai.fetch_add(1, std::memory_order_seq_cst) + 1 == m_rujukDitunggu.load(std::memory_order_seq_cst)) { std::lock_guard<std::mutex> l(m_kunci); m_cvHabis.notify_all(); } break; }
         case J_TAMPIL: { GSPresentationRequest q; std::memcpy(&q, p, sizeof q); unggahSelesai(); tampil(q, p[sizeof q]); m_lewatGs = p[sizeof q + 1]; m_tampil.fetch_add(1, std::memory_order_release); m_cvHabis.notify_all(); break; }
         case J_HAPUS: { GSContext c; uint32_t w; std::memcpy(&c, p, sizeof c); std::memcpy(&w, p + sizeof c, 4); hapus(c, w); break; }
         case J_TULIS: { uint32_t a[6]; std::memcpy(a, p, sizeof a); wujud(a[0], a[1], a[2], a[3], a[4], a[3], a[4]); m_cpu.WriteVram(a[0], a[1], a[2], a[3], a[4], a[5]); vramBerubah(a[0], a[1], a[2], a[3], a[4], 1, 1); m_siapkan = true; break; }

@@ -11,6 +11,14 @@ extern const uint32_t g_ps2RecompiledFunctionTableBase;
 extern const uint32_t g_ps2RecompiledFunctionTableSlotCount;
 extern PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[];
 
+// Operasi VU0 (tools/susun_panggilan.py): lajur terpilih dan siaran satu lajur, masing-masing satu instruksi NEON.
+template <int M> KOF_INLINE __m128 kofLajur(__m128 lama, __m128 baru)       // bit 0 = x ... bit 3 = w
+{
+    if constexpr (M == 15) return baru;
+    else return __builtin_shufflevector(lama, baru, M & 1 ? 4 : 0, M & 2 ? 5 : 1, M & 4 ? 6 : 2, M & 8 ? 7 : 3);
+}
+template <int K> KOF_INLINE __m128 kofSiar(__m128 v) { return __builtin_shufflevector(v, v, K, K, K, K); }
+
 // Penjadwal EE diperiksa tiap 256 siklus tamu, bukan tiap panggilan. Hanya thread game yang memakainya.
 inline constexpr int kKofJatah = 256;
 extern int g_kofSisa;

@@ -42,10 +42,12 @@ u64 g_hold = 0;
 struct Utas { const char *nama; Handle h; u64 lalu; } g_utas[8]; std::atomic<int> g_nUtas{0};
 void utasMulai(const char *nama)
 {
-    // Inti yang disukai: 1 = kode game, 2 = VIF/VU1, 0 = GS + tampilan. Kernel boleh memindahkan bila inti lain kosong.
+    // Inti yang disukai: 1 = kode game, 2 = VIF/VU1, 0 = GS + tampilan + penyalin rantai DMA. Kernel boleh memindahkan bila inti lain kosong.
     const int inti = !std::strcmp(nama, "game") ? 1 : !std::strcmp(nama, "grafis") ? 2 : 0;
     const Handle h = threadGetCurHandle();
     const Result r = svcSetThreadCoreMask(h, inti, 7);
+    // "salin" berbagi inti 0 dengan GS dan kerjanya singkat, tetapi ditunggu grafis: selalu didahulukan.
+    if (!std::strcmp(nama, "salin")) { s32 p = 0x2C; if (R_SUCCEEDED(svcGetThreadPriority(&p, h))) svcSetThreadPriority(h, u32(p - 1)); }
     const int n = g_nUtas.fetch_add(1);
     if (n < 8) g_utas[n] = {nama, h, 0};
     std::printf("[utas] %s inti %d (%x)\n", nama, inti, r);

@@ -25,7 +25,7 @@ PV=re.compile(r'    ctx->pc = 0x[0-9A-Fa-f]+u;\n(?=(    \{ __m128[^\n]*\n))')
 REK=re.compile(r'(SET_GPR_U32\(ctx, 31, (0x[0-9A-F]+u)\);\n(?:(?!label_|    goto )[^\n]*\n){0,20}?)    ctx->pc = 0x([0-9A-F]+)u;\n    goto label_[0-9a-f]+;\n    ctx->pc = \2;\n')
 # fungsi yang berakhir tanpa jr: alirannya jatuh ke fungsi berikutnya. Dulu lewat penjadwal; jalankan langsung.
 JATUH=re.compile(r'\n    ctx->pc = 0x([0-9a-fA-F]+)u;\n\}\s*$')
-n=dict(jatuh=0,rekursi=0,ds=0,cabang=0,langsung=0,lompat=0,reg=0,lompat_reg=0,pc=0,hilang=0)
+n=dict(vu0=0,jatuh=0,rekursi=0,ds=0,cabang=0,langsung=0,lompat=0,reg=0,lompat_reg=0,pc=0,hilang=0)
 def call(m):
     f=fn.get(int(m[1],16))
     if not f:n['hilang']+=1;return m[0]
@@ -54,6 +54,20 @@ def pb(m):
 def ds(m):
     if 'runtime' in m[1]:return m[0]
     n['ds']+=1;return m[1]
+# operasi VU0: kali-tambah sekali periksa, lajur dan siaran tanpa topeng yang dihitung saat jalan
+SIAR=re.compile(r'_mm_shuffle_ps\((ctx->vu0_vf\[\d+\]), \1, _MM_SHUFFLE\((\d),\2,\2,\2\)\)')
+TOPENG=re.compile(r'__m128i mask = _mm_set_epi32\(([-0-9, ]+)\); (ctx->vu0_\w+(?:\[\d+\])?) = (?:_mm_blendv_ps|PS2_VBLEND)\(\2, res, _mm_castsi128_ps\(mask\)\);')
+TOPENG2=re.compile(r'(ctx->vu0_\w+(?:\[\d+\])?) = _mm_blendv_ps\(\1, res, _mm_castsi128_ps\(_mm_set_epi32\(([-0-9, ]+)\)\)\);')
+KT=re.compile(r'__m128 mul_res = PS2_VMUL\((.+?)\); __m128 res = PS2_V(ADD|SUB)\(ctx->vu0_acc, mul_res\);')
+def lajur(t,m):
+    b=[int(x) for x in m.split(',')];assert all(x in(0,-1) for x in b) and len(b)==4,m
+    return '%s = kofLajur<%d>(%s, res);'%(t,sum(1<<k for k in range(4) if b[3-k]),t)
+def vu0(m):
+    s=m[0];n['vu0']+=1
+    s=SIAR.sub(r'kofSiar<\2>(\1)',s)
+    s=KT.sub(lambda k:'__m128 res = ps2_vm%s(ctx->vu0_acc, %s);'%(k[2].lower(),k[1]),s)
+    s=TOPENG.sub(lambda k:lajur(k[2],k[1]),s);return TOPENG2.sub(lambda k:lajur(k[1],k[2]),s)
+VU0=re.compile(r'(?m)^ *\{ __m128[^\n]*(?:PS2_V|_mm_)[^\n]*\}$')
 # kait: fungsi C++ yang dijalankan tepat di awal fungsi game (bukan saat dilanjutkan penjadwal)
 KAIT={'sub_0013B2F0_0x13b2f0':('kof_cheat.h','kofKaitKamera'),'sub_00380600_0x380600':('kof_cheat.h','kofKaitPerintah')}
 baru=set()
@@ -63,6 +77,7 @@ for f in sorted(os.listdir(src)):
         s=JATUH.sub(jatuh,s);s=REK.sub(rek,s);s=CALL.sub(call,s);s=JUMP.sub(jump,s);s=ICALL.sub(icall,s);s=IJUMP.sub(ijump,s);
         if 'if (ctx->pc == 0x' not in s:s=DS.sub(ds,s);s=PC.sub(pc,s);s=PG.sub('',s);s=PL.sub('',s);s=PB.sub(pb,s);s=PV.sub(pb,s)
         s=s.replace('runtime->eeCheckpointDue()','kofCek(runtime, 32)')
+        s=VU0.sub(vu0,s)
         # memori game tidak pernah tumpang tindih dengan register: biarkan compiler menahan register
         s=re.sub(r'(?m)^(void \w+\(uint8_t\s*\*\s*rdram, R5900Context\s*\*)\s*ctx,',r'\1 __restrict ctx,',s)
         s=s.replace('#include "ps2_stubs.h"\n','#include "ps2_stubs.h"\n#include "kof_panggil.h"\n',1)

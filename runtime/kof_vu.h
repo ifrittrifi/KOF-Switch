@@ -44,8 +44,32 @@ template <int D> VI V4 campur(V4 lama, V4 baru)
     else return __builtin_shufflevector(lama, baru, D & 8 ? 4 : 0, D & 4 ? 5 : 1, D & 2 ? 6 : 2, D & 1 ? 7 : 3);
 }
 template <int K> VI V4 bc(V4 v) { return __builtin_shufflevector(v, v, K, K, K, K); }
-VI V4 maks(V4 a, V4 b) { const I4 m = a > b; return (V4)(((I4)a & m) | ((I4)b & ~m)); }
-VI V4 mini(V4 a, V4 b) { const I4 m = a < b; return (V4)(((I4)a & m) | ((I4)b & ~m)); }
+// MAX/MINI. VU membandingkan pola bit; untuk bilangan biasa hasilnya sama dengan banding pecahan. Semua program VU1 game ini
+// hanya memberinya bilangan biasa (diperiksa dengan KOF_VU_CEK: tidak ada denormal atau eksponen 255 di lajur yang dipakai).
+#if defined(KOF_VU_CEK)
+extern uint64_t g_vuCek[4];        // maks/mini: jumlah, aneh; akses memori: jumlah, melewati ujung
+template <int D> VI void cekAngka(V4 a) { for (int k = 0; k < 4; ++k) if (D & 8 >> k) { const uint32_t x = uint32_t(((I4)a)[k]) & 0x7FFFFFFF; ++g_vuCek[0]; g_vuCek[1] += (x && x < 0x800000) || x > 0x7F7FFFFF; } }
+#else
+template <int D> VI void cekAngka(V4) {}
+#endif
+template <int D> VI V4 maks(V4 a, V4 b)
+{
+    cekAngka<D>(a); cekAngka<D>(b);
+#if defined(__aarch64__)
+    return (V4)vmaxq_f32((float32x4_t)a, (float32x4_t)b);
+#else
+    const I4 m = a > b; return (V4)(((I4)a & m) | ((I4)b & ~m));
+#endif
+}
+template <int D> VI V4 mini(V4 a, V4 b)
+{
+    cekAngka<D>(a); cekAngka<D>(b);
+#if defined(__aarch64__)
+    return (V4)vminq_f32((float32x4_t)a, (float32x4_t)b);
+#else
+    const I4 m = a < b; return (V4)(((I4)a & m) | ((I4)b & ~m));
+#endif
+}
 // Eksponen 255 adalah angka biasa di VU: jepit ke angka terbesar supaya tidak menjadi Inf/NaN.
 VI V4 jepit(V4 a)
 {
@@ -55,9 +79,6 @@ VI V4 jepit(V4 a)
     return (V4)_mm_min_epu32(_mm_min_epi32((__m128i)a, _mm_set1_epi32(0x7F7FFFFF)), _mm_set1_epi32(int(0xFF7FFFFFu)));
 #endif
 }
-VI I4 urut(V4 a) { const I4 x = (I4)a; return x ^ ((x >> 31) & 0x7FFFFFFF); }
-VI V4 maks_int(V4 a, V4 b) { const I4 m = urut(a) > urut(b); return (V4)(((I4)a & m) | ((I4)b & ~m)); }
-VI V4 mini_int(V4 a, V4 b) { const I4 m = urut(a) < urut(b); return (V4)(((I4)a & m) | ((I4)b & ~m)); }
 VI V4 mutlak(V4 a) { return (V4)((I4)a & 0x7FFFFFFF); }
 VI V4 itof(V4 a, float k) { return __builtin_convertvector((I4)a, V4) * k; }
 VI V4 ftoi(V4 a, float k)
@@ -121,10 +142,31 @@ VI uint32_t lihat(const uint32_t *v, const int32_t *t, uint32_t k, int32_t kini)
     for (unsigned j = 0; j < 7; ++j, k = (k - 1) & 7) if (t[k] - kini <= 0) return v[k];
     return v[k];
 }
-VI V4 muat(const uint8_t *m, int32_t a) { V4 v; std::memcpy(&v, m + ((uint32_t(a) * 16u) & 0x3FF0u), 16); return v; }
-template <int D> VI void simpan(uint8_t *m, int32_t a, V4 v)
+// Alamat = register (dibungkus 16 KB) + ofset tetap. Ofsetnya tidak ikut dibungkus supaya semua akses dari register yang sama
+// memakai satu alamat dasar; memorinya diapit bantalan, jadi ofset yang melewati ujung tetap aman (dan tidak pernah terjadi: KOF_VU_CEK).
+VI uint32_t alamatv(int32_t a, int o)
 {
-    uint8_t *p = m + ((uint32_t(a) * 16u) & 0x3FF0u);
+    const uint32_t x = (uint32_t(a) * 16u) & 0x3FF0u;
+#if defined(KOF_VU_CEK)
+    ++g_vuCek[2]; if (int32_t(x) + o * 16 < 0 || int32_t(x) + o * 16 > 0x3FF0) ++g_vuCek[3];
+#endif
+    return x;
+}
+#if defined(KOF_VU_CEK)
+#define VU_DI(m, a, o) ((m) + ((alamatv(a, o) + (o) * 16) & 0x3FF0))
+#else
+#if defined(__aarch64__)
+// Dasar disembunyikan dari compiler: tanpa ini ofset digabung ke indeks dan tiap akses menghitung alamatnya sendiri (3 instruksi).
+VI uint8_t *vuDasar(const uint8_t *m, int32_t a) { uint8_t *d; __asm__("add %0, %1, %w2, uxtw #4" : "=r"(d) : "r"(m), "r"(uint32_t(a) & 0x3FFu)); return d; }
+#define VU_DI(m, a, o) (vuDasar(m, a) + (o) * 16)
+#else
+#define VU_DI(m, a, o) ((m) + alamatv(a, o) + (o) * 16)
+#endif
+#endif
+VI V4 muat(const uint8_t *m, int32_t a, int o) { V4 v; std::memcpy(&v, VU_DI(m, a, o), 16); return v; }
+template <int D> VI void simpan(uint8_t *m, int32_t a, int o, V4 v)
+{
+    uint8_t *p = VU_DI(m, a, o);
 #if defined(__aarch64__)
     // Sebagian lajur: tulis lajur itu saja, tanpa membaca isi lama.
     const int32x4_t x = (int32x4_t)v; int32_t *const q = reinterpret_cast<int32_t *>(p);
@@ -138,17 +180,17 @@ template <int D> VI void simpan(uint8_t *m, int32_t a, V4 v)
     if constexpr (D != 15) { V4 o; std::memcpy(&o, p, 16); v = campur<D>(o, v); }
     std::memcpy(p, &v, 16);
 }
-VI int32_t muati(const uint8_t *m, int32_t a, int k) { int16_t v; std::memcpy(&v, m + ((uint32_t(a) * 16u) & 0x3FF0u) + k * 4, 2); return v; }
-// 3 = lajur y, z, w nol; 2 = lajur z, w nol; selain itu 0.
+VI int32_t muati(const uint8_t *m, int32_t a, int o, int k) { int16_t v; std::memcpy(&v, VU_DI(m, a, o) + k * 4, 2); return v; }
+// 4 = tepat (1, 0, 0, 0); 3 = lajur y, z, w nol; 2 = lajur z, w nol; selain itu 0.
 VI unsigned bobotNol(V4 w)
 {
+    uint64_t x[2];
 #if defined(__aarch64__)
-    const uint64_t n = vget_lane_u64(vreinterpret_u64_u16(vmovn_u32(vceqzq_f32((float32x4_t)w))), 0) >> 16;
-    return n == 0xFFFFFFFFFFFFull ? 3u : (n >> 16) == 0xFFFFFFFFull ? 2u : 0u;
+    x[0] = vgetq_lane_u64((uint64x2_t)w, 0); x[1] = vgetq_lane_u64((uint64x2_t)w, 1);
 #else
-    const int n = _mm_movemask_ps(_mm_cmpeq_ps((__m128)w, _mm_setzero_ps())) >> 1;
-    return n == 7 ? 3u : n >> 1 == 3 ? 2u : 0u;
+    std::memcpy(x, &w, 16);
 #endif
+    return x[1] ? 0u : x[0] == 0x3F800000u ? 4u : x[0] >> 32 ? 2u : 3u;
 }
 VI V4 dari_int(int32_t x) { return (V4)I4{x, x, x, x}; }
 VI int32_t i16(int32_t x) { return int16_t(x); }

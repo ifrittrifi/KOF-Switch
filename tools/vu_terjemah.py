@@ -5,6 +5,12 @@ sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from vu_ambil import ambil
 BC='xyzw'
 def s11(v):v&=0x7ff;return v-0x800 if v&0x400 else v
+# Alamat memori data: register + ofset. Register 0 berarti alamat tetap, dibungkus di sini.
+def AL(r,im):
+    if not r:return '%d, 0'%(im&0x3ff)
+    b,o=SIM.get(r,('i%d'%r,0));return '%s, %d'%(b,o+im)
+# Register yang hanya maju/mundur tetap di dalam blok: nilainya = salinan awal + ofset. Semua aksesnya memakai satu dasar.
+SIM={}
 class Ins:pass
 def bawah(l):
     """-> Ins: jenis, baca vf {reg:lanes}, tulis vf (reg,lanes,lat), baca/tulis vi, kode"""
@@ -75,16 +81,16 @@ def atas(u):
         o.expr={'add':'%s + %s','sub':'%s - %s','mul':'%s * %s','madd':'acc + %s * %s','msub':'acc - %s * %s'}[op]%(S,rhs)
         o.racc=op in('madd','msub')
     if f<0x10:fmac(('add','sub','madd','msub')[f>>2],B(f&3),{ft:8>>(f&3)});o.wf=fd
-    elif f<0x18:o.k='mm';o.rf={fs:d};o.rf[ft]=o.rf.get(ft,0)|8>>(f&3);o.expr='%s(%s, %s)'%('maks' if f<0x14 else 'mini',S,B(f&3));o.wf=fd
+    elif f<0x18:o.k='mm';o.rf={fs:d};o.rf[ft]=o.rf.get(ft,0)|8>>(f&3);o.expr='%s<%d>(%s, %s)'%('maks' if f<0x14 else 'mini',d,S,B(f&3));o.wf=fd
     elif f<0x1c:fmac('mul',B(f&3),{ft:8>>(f&3)});o.wf=fd
     elif f==0x1c:fmac('mul','v1(q)',{});o.q=True;o.wf=fd
-    elif f in(0x1d,0x1f):o.k='mm';o.rf={fs:d};o.expr='%s(%s, v1(I))'%('maks' if f==0x1d else 'mini',S);o.wf=fd
+    elif f in(0x1d,0x1f):o.k='mm';o.rf={fs:d};o.expr='%s<%d>(%s, v1(I))'%('maks' if f==0x1d else 'mini',d,S);o.wf=fd
     elif f==0x1e:fmac('mul','v1(I)',{});o.wf=fd
     elif f<0x28:
         op=('add','madd','add','madd','sub','msub','sub','msub')[f-0x20];q=not f&2
         fmac(op,'v1(q)' if q else 'v1(I)',{});o.q=q;o.wf=fd
     elif f in(0x28,0x29,0x2a,0x2c,0x2d):fmac({0x28:'add',0x29:'madd',0x2a:'mul',0x2c:'sub',0x2d:'msub'}[f],T,{ft:d});o.wf=fd
-    elif f in(0x2b,0x2f):o.k='mm';o.rf={fs:d};o.rf[ft]=o.rf.get(ft,0)|d;o.expr='%s(%s, %s)'%('maks' if f==0x2b else 'mini',S,T);o.wf=fd
+    elif f in(0x2b,0x2f):o.k='mm';o.rf={fs:d};o.rf[ft]=o.rf.get(ft,0)|d;o.expr='%s<%d>(%s, %s)'%('maks' if f==0x2b else 'mini',d,S,T);o.wf=fd
     elif f==0x2e:fmac('mul',T,{ft:14});o.rf={fs:14};o.rf[ft]=14;o.expr='acc - opm(%s, %s)'%(S,T);o.racc=True;o.wf=fd
     elif f>=0x3c:
         g=(u&3)|(u>>4&0x7c)
@@ -124,14 +130,23 @@ def kulit(out,a):
     calon=[r for r,x in suku.items() if all(len(x.get(c,()))>=3 for c in(1,2,3))]
     if len(calon)!=1:return
     r=calon[0];x=suku[r]
+    def satu(t):                                    # bobot tulang pertama tepat 1: X * 1 = X
+        t=list(t)
+        for n,b in enumerate(t):
+            if re.match(r'\s*f%s = campur'%r,b):break
+            m=re.match(r'(\s*const V4 ux = (?:jepit\()?f\d+\)?) \* bc<0>\(f%s\);$'%r,b)
+            if m:t[n]=m[1]+';'
+        return t
     def tanpa(lajur):
         t=list(isi)
         for c in lajur:
             for n in x[c]:t[n]=suku_(t[n])[1]+';'
         return t
     del out[a:]
+    if os.environ.get('KULIT'):out.extend(satu(tanpa((1,2,3))));return   # hanya untuk mengukur
     out.append('        const unsigned bobot = bobotNol(f%s);'%r)
-    out.append('        if (bobot == 3) {');out.extend(tanpa((1,2,3)))
+    out.append('        if (bobot == 4) {');out.extend(satu(tanpa((1,2,3))))
+    out.append('        } else if (bobot == 3) {');out.extend(tanpa((1,2,3)))
     out.append('        } else if (bobot == 2) {');out.extend(tanpa((2,3)))
     out.append('        } else {');out.extend(isi);out.append('        }')
 def program(idx,A,P,entri):
@@ -222,7 +237,7 @@ def program(idx,A,P,entri):
             for r,ln in o.rf.items():h[r]=h.get(r,0)|ln
         if lo.k in MENTAH:
             for r,ln in lo.rf.items():m[r]=m.get(r,0)|ln
-        if up.k=='clip' or up.k=='mm' and up.expr[:4] in('maks','mini','itof'):      # itof membaca bilangan bulat
+        if up.k=='clip' or up.k=='mm' and up.expr[:4]=='itof':      # itof membaca bilangan bulat
             for r,ln in up.rf.items():m[r]=m.get(r,0)|ln
         if up.racc:h['acc']=up.d
         return h,m
@@ -272,7 +287,7 @@ def program(idx,A,P,entri):
                     if catat is not None:BERSIH.add((kb,n,'lo'))
                 baru[r]=(k.get(r,0)&~d)|(z&d)
             if up.wf:
-                z=up.d if up.expr.startswith('ftoi') or up.expr[:4] in('maks','mini') and any(k.get(r,0) for r in up.rf) else 0
+                z=up.d if up.expr.startswith('ftoi') else 0
                 if z and not RL[(kb,n)].get(up.wf,0)&up.d:
                     z=0
                     if catat is not None:BERSIH.add((kb,n,'up'))
@@ -429,7 +444,7 @@ def program(idx,A,P,entri):
         return 'goto L%x;'%(A+t) if t in pos else '{ hasil = VU_ASING | 0x%x; goto keluar; }'%((A+t)&0x7ff)
     for k,(b,seq,akhir) in enumerate(blok):
         jepit={};alir(k,KT[k],jepit)
-        off,T,_=J[k];w('L%x: {'%(A+b));tunda=None;kick=None;awal_isi=len(out)
+        SIM.clear();off,T,_=J[k];w('L%x: {'%(A+b));tunda=None;kick=None;awal_isi=len(out)
         def JF(r,i):return ('jepit(f%d)' if r in jepit[i] else 'f%d')%r
         dipakai=set()
         for n,i in enumerate(seq):
@@ -442,12 +457,18 @@ def program(idx,A,P,entri):
             br=lo.k in BR
             # --- bawah: hitung dulu dengan nilai lama
             L=lo.k
-            def vi(r):return 'i%d'%r
-            if L=='lq':pre.append('const V4 lx = muat(m, i%d + %d);'%(lo.is_,lo.im))
-            elif L=='sq':post.append('simpan<%d>(m, i%d + %d, lx);'%(lo.d,lo.it,lo.im));pre.append('const V4 lx = f%d;'%lo.fs)
-            elif L=='ilw':pre.append('const int32_t ix = muati(m, i%d + %d, %d);'%(lo.is_,lo.im,lo.comp))
-            elif L=='isw':pre.append('simpan<%d>(m, i%d + %d, dari_int(i%d & 0xFFFF));'%(lo.d,lo.is_,lo.im,lo.it))
-            elif L=='iaddi':pre.append('const int32_t ix = i16(i%d + %d);'%(lo.is_,lo.imm))
+            maju=None                       # (tujuan, asal, tambahan)
+            if L=='iaddi' and lo.is_:maju=(lo.wi,lo.is_,lo.imm)
+            elif L in('lqi','sqi','lqd','sqd') and lo.wi:maju=(lo.wi,lo.wi,1 if L in('lqi','sqi') else -1)
+            if maju:
+                if maju[1] not in SIM:
+                    w('        const int32_t b%d_%d = i%d;'%(maju[1],n,maju[1]));SIM[maju[1]]=('b%d_%d'%(maju[1],n),0)
+                nb,no=SIM[maju[1]];sesudah=(nb,no+maju[2])
+            if L=='lq':pre.append('const V4 lx = muat(m, %s);'%AL(lo.is_,lo.im))
+            elif L=='sq':post.append('simpan<%d>(m, %s, lx);'%(lo.d,AL(lo.it,lo.im)));pre.append('const V4 lx = f%d;'%lo.fs)
+            elif L=='ilw':pre.append('const int32_t ix = muati(m, %s, %d);'%(AL(lo.is_,lo.im),lo.comp))
+            elif L=='isw':pre.append('simpan<%d>(m, %s, dari_int(i%d & 0xFFFF));'%(lo.d,AL(lo.is_,lo.im),lo.it))
+            elif L=='iaddi':pre.append('const int32_t ix = i16(%s + %d);'%(sesudah if maju else ('i%d'%lo.is_,lo.imm)))
             elif L=='ialu':pre.append('const int32_t ix = i16(i%d %s i%d);'%(lo.is_,lo.op,lo.it))
             elif L=='fcset':pass
             elif L in('fcand','fcor','fceq','fcget'):
@@ -458,18 +479,18 @@ def program(idx,A,P,entri):
                 pre.append('const int32_t ix = int32_t(%s & uint32_t(i%d & 0xFFFF));'%(c,lo.is_))
             elif L=='move':pre.append('const V4 lx = f%d;'%lo.fs)
             elif L=='mr32':pre.append('const V4 lx = __builtin_shufflevector(f%d, f%d, 1, 2, 3, 0);'%(lo.fs,lo.fs))
-            elif L=='lqi':pre.append('const V4 lx = muat(m, i%d); const int32_t ix = i16(i%d + 1);'%(lo.is_,lo.is_))
-            elif L=='lqd':pre.append('const int32_t ix = i16(i%d%s); const V4 lx = muat(m, ix);'%(lo.is_,' - 1' if lo.is_ else ''))
-            elif L=='sqi':pre.append('const V4 lx = f%d; const int32_t ax = i%d, ix = i16(i%d + 1);'%(lo.fs,lo.it,lo.it));post.append('simpan<%d>(m, ax, lx);'%lo.d)
-            elif L=='sqd':pre.append('const V4 lx = f%d; const int32_t ix = i16(i%d%s);'%(lo.fs,lo.it,' - 1' if lo.it else ''));post.append('simpan<%d>(m, ix, lx);'%lo.d)
+            elif L=='lqi':pre.append('const V4 lx = muat(m, %s); const int32_t ix = i16(%s + %d);'%((AL(lo.is_,0),)+(sesudah if maju else ('i%d'%lo.is_,1))))
+            elif L=='lqd':pre.append('const int32_t ix = i16(%s + %d); const V4 lx = muat(m, %s);'%((sesudah if maju else ('i%d'%lo.is_,0))+(('%s, %d'%sesudah) if maju else 'ix, 0',)))
+            elif L=='sqi':pre.append('const V4 lx = f%d; const int32_t ix = i16(%s + %d);'%((lo.fs,)+(sesudah if maju else ('i%d'%lo.it,1))));post.append('simpan<%d>(m, %s, lx);'%(lo.d,AL(lo.it,0)))
+            elif L=='sqd':pre.append('const V4 lx = f%d; const int32_t ix = i16(%s + %d);'%((lo.fs,)+(sesudah if maju else ('i%d'%lo.it,0))));post.append('simpan<%d>(m, %s, lx);'%(lo.d,('%s, %d'%sesudah) if maju else 'ix, 0'))
             elif L in('div','sqrt','rsqrt'):
                 pre.append('const float sx = %s[%d], tx = %s[%d];'%(JF(lo.fs,i),lo.fsf,JF(lo.ft,i),lo.ftf))
                 post.append('if (qr - (%s) > 0) cyc = qr%s; q = qn; qn = %s; qr = %s + %d;'%(t,' - %d'%off[n] if off[n] else '',{'div':'bagi(sx, tx)','sqrt':'akar(tx)','rsqrt':'bagi_akar(sx, tx)'}[L],t,13 if L=='rsqrt' else 7))
             elif L=='waitq':post.append('if (qr - (%s) > 0) cyc = qr%s; q = qn;'%(t,' - %d'%off[n] if off[n] else ''))
             elif L=='mtir':pre.append('const int32_t ix = i16(((I4)f%d)[%d]);'%(lo.fs,lo.fsf))
             elif L=='mfir':pre.append('const V4 lx = dari_int(i%d);'%lo.is_)
-            elif L=='ilwr':pre.append('const int32_t ix = muati(m, i%d, %d);'%(lo.is_,lo.comp))
-            elif L=='iswr':pre.append('simpan<%d>(m, i%d, dari_int(i%d & 0xFFFF));'%(lo.d,lo.is_,lo.it))
+            elif L=='ilwr':pre.append('const int32_t ix = muati(m, %s, %d);'%(AL(lo.is_,0),lo.comp))
+            elif L=='iswr':pre.append('simpan<%d>(m, %s, dari_int(i%d & 0xFFFF));'%(lo.d,AL(lo.is_,0),lo.it))
             elif L=='mfp':pre.append('if (pr - (%s) <= 0) p = pn; const V4 lx = v1(p);'%t)
             elif L=='xtop':pre.append('const int32_t ix = int32_t(s.top & 0x3FF);')
             elif L=='xitop':pre.append('const int32_t ix = int32_t(s.itop & 0x3FF);')
@@ -501,8 +522,7 @@ def program(idx,A,P,entri):
             if up.k in('fmac','mm'):
                 ex=up.expr
                 if jepit[i]&set(up.rf):
-                    if ex.startswith(('maks(','mini(')):ex=ex[:4]+'_int'+ex[4:]      # banding pola bit seperti VU, isi utuh
-                    elif not ex.startswith('itof'):ex=re.sub(r'\bf(\d+)\b',lambda z:'jepit(f%s)'%z[1] if int(z[1]) in jepit[i] else z[0],ex)
+                    if not ex.startswith('itof'):ex=re.sub(r'\bf(\d+)\b',lambda z:'jepit(f%s)'%z[1] if int(z[1]) in jepit[i] else z[0],ex)
                 w('            const V4 ux = %s;'%ex)
                 if up.flag and fl:
                     e='macf<%d>(ux)'%up.d
@@ -521,7 +541,9 @@ def program(idx,A,P,entri):
             if up.acc:w('            acc = campur<%d>(acc, ux);'%(up.d if HL[(k,n)].get('acc',0)&~up.d else 15))
             elif up.wf:w('            f%d = campur<%d>(f%d, %s);'%(up.wf,up.d if HL[(k,n)].get(up.wf,0)&~up.d else 15,up.wf,'jepit(ux)' if (k,n,'up') in BERSIH else 'ux'))
             for x in post:w('            '+x)
-            if lo.wi:w('            i%d = ix;'%lo.wi)
+            if lo.wi:
+                w('            i%d = ix;'%lo.wi);SIM.pop(lo.wi,None)
+                if maju:SIM[lo.wi]=sesudah
             if Ib:w('            I = %s;'%('std::bit_cast<float>(0x%08xu)'%l))
             w('        }')
             if kick is not None:w('        kofVuKick(s, kx%d);'%kick);kick=None   # satu pasangan setelah XGKICK
