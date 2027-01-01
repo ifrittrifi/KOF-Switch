@@ -14,8 +14,7 @@ typedef int32_t I4 __attribute__((vector_size(16)));
 #define VI static inline __attribute__((always_inline))
 
 struct KofVu {
-    V4 vf[32]; V4 acc;
-    int32_t vi[16];
+    V4 *vf; int32_t *vi; V4 acc;  // vf dan vi menunjuk langsung ke VU1State: tanpa salin masuk dan keluar
     float q, qn, p, pn, i;
     int32_t cyc, qr, pr;          // waktu lokal; kapan Q/P baru terlihat
     uint32_t r, cw;               // R, clip kerja
@@ -70,9 +69,14 @@ VI V4 ftoi(V4 a, float k)
     return (V4)((I4)_mm_cvttps_epi32((__m128)x) ^ lebih);
 #endif
 }
-VI V4 opm(V4 s, V4 t) { return __builtin_shufflevector(s, s, 1, 2, 0, 3) * __builtin_shufflevector(t, t, 2, 0, 1, 3) * V4{1, 1, 1, 0}; }
+VI V4 opm(V4 s, V4 t) { return __builtin_shufflevector(s, s, 1, 2, 0, 3) * __builtin_shufflevector(t, t, 2, 0, 1, 3); }   // w tidak dipakai (selalu campur<14>)
 template <int D> VI uint32_t macf(V4 r)
 {
+    if constexpr (D == 8 || D == 4 || D == 2 || D == 1)      // satu lajur: cukup di register bilangan bulat
+    {
+        const uint32_t x = uint32_t(((I4)r)[D == 8 ? 0 : D == 4 ? 1 : D == 2 ? 2 : 3]);
+        return (x >> 31) * (uint32_t(D) << 4) | uint32_t((x << 1) == 0) * uint32_t(D);
+    }
     const I4 z = (I4)(r == V4{}) & I4{8, 4, 2, 1}, s = ((I4)r >> 31) & I4{0x80, 0x40, 0x20, 0x10};
     const I4 f = (z | s) & topeng(D);
 #if defined(__aarch64__)
@@ -83,8 +87,14 @@ template <int D> VI uint32_t macf(V4 r)
 }
 VI uint32_t klip(uint32_t cw, V4 s, V4 t)
 {
-    const int32_t w = ((I4)t)[3], lim = (w & 0x7F800000) ? (w & 0x7FFFFFFF) : 0x7FFFFF;
-    const I4 L = I4{lim, lim, lim, lim}, a = (I4)s > L, b = ((I4)s ^ (int32_t)0x80000000) > L;
+    // Batas = |w|, paling kecil 0x7FFFFF (w denormal dianggap nol).
+    const I4 W = (I4)__builtin_shufflevector(t, t, 3, 3, 3, 3) & 0x7FFFFFFF, K = W - W + 0x7FFFFF;
+#if defined(__aarch64__)
+    const I4 L = (I4)vmaxq_s32((int32x4_t)W, (int32x4_t)K);
+#else
+    const I4 L = (I4)_mm_max_epi32((__m128i)W, (__m128i)K);
+#endif
+    const I4 a = (I4)s > L, b = ((I4)s ^ (int32_t)0x80000000) > L;
     const I4 f = (a & I4{1, 4, 16, 0}) | (b & I4{2, 8, 32, 0});
 #if defined(__aarch64__)
     const uint32_t x = uint32_t(vaddvq_s32((int32x4_t)f));

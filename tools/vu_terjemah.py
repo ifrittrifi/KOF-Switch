@@ -85,7 +85,7 @@ def atas(u):
         fmac(op,'v1(q)' if q else 'v1(I)',{});o.q=q;o.wf=fd
     elif f in(0x28,0x29,0x2a,0x2c,0x2d):fmac({0x28:'add',0x29:'madd',0x2a:'mul',0x2c:'sub',0x2d:'msub'}[f],T,{ft:d});o.wf=fd
     elif f in(0x2b,0x2f):o.k='mm';o.rf={fs:d};o.rf[ft]=o.rf.get(ft,0)|d;o.expr='%s(%s, %s)'%('maks' if f==0x2b else 'mini',S,T);o.wf=fd
-    elif f==0x2e:fmac('mul',T,{ft:14});o.rf={fs:14};o.rf[ft]=14;o.expr='acc * V4{1, 1, 1, 0} - opm(%s, %s)'%(S,T);o.racc=True;o.wf=fd
+    elif f==0x2e:fmac('mul',T,{ft:14});o.rf={fs:14};o.rf[ft]=14;o.expr='acc - opm(%s, %s)'%(S,T);o.racc=True;o.wf=fd
     elif f>=0x3c:
         g=(u&3)|(u>>4&0x7c)
         if g<0x10:fmac(('add','sub','madd','msub')[g>>2],B(g&3),{ft:8>>(g&3)});o.acc=True
@@ -298,9 +298,90 @@ def program(idx,A,P,entri):
                 if o and tembus[k] and not masuk[k]:masuk[k]=True;ubah=True
             if not ubah:break
         if lu:LAPOR[jenis]=True
+        LUAR[jenis]=lu
         return keluar
-    hidup_mac=hidup('mac',('fmand',))
-    hidup_clip=hidup('clip',('fcand','fcor','fceq','fcget'))
+    LUAR={};hidup('mac',('fmand',));hidup('clip',('fcand','fcor','fceq','fcget'))
+    # Flag yang harus masuk antrean: hanya bila ada jalur ke pembaca dinamis yang masih melihatnya, yaitu sebelum penulisan
+    # berikutnya matang (4 siklus). Hasil per tulisan: 'dalam' (dibaca di blok ini) atau himpunan sisi keluar yang perlu.
+    STALL=('div','sqrt','rsqrt','waitq','waitp')
+    # Umur (siklus) tulisan clip terbaru di awal tiap blok, paling muda dari semua jalur; 4 = pasti sudah matang.
+    # Bila yang terbaru sudah matang, pembaca cukup memakai cw: tidak perlu mencari di antrean.
+    nulis=lambda i:D[i][1].k=='clip' or D[i][0].k=='fcset'
+    UC=[0 if blok[k][0] in luar else 4 for k in range(len(blok))]
+    def umur_akhir(k):
+        off,T=J[k][:2];u=UC[k]+T
+        for n,i in enumerate(blok[k][1]):
+            if nulis(i):u=T-off[n]
+        return min(u,4)
+    ubah=True
+    while ubah:
+        ubah=False
+        for k in range(len(blok)):
+            a=umur_akhir(k)
+            for z in suk(k):
+                if a<UC[z]:UC[z]=a;ubah=True
+    PAKAI_CW=set()
+    for k in range(len(blok)):
+        seq=blok[k][1];off=J[k][0]
+        for n,i in enumerate(seq):
+            if D[i][0].k in('fcand','fcor','fceq','fcget') and not any(nulis(x) for x in seq[:n]) and UC[k]+off[n]>=4:PAKAI_CW.add((k,n))
+    def antrean(jenis):
+        kunci=('fmand',) if jenis=='mac' else ('fcand','fcor','fceq','fcget')
+        tulis=lambda i:(D[i][1].flag if jenis=='mac' else (D[i][1].k=='clip' or D[i][0].k=='fcset'))
+        baca=[[D[i][0].k in kunci and (k,n) not in PAKAI_CW and cari(blok[k][1],J[k][0],n,jenis) is None for n,i in enumerate(blok[k][1])] for k in range(len(blok))]
+        tul=[[bool(tulis(i)) for i in blok[k][1]] for k in range(len(blok))]
+        def jalan(k,n0,u):
+            # u = umur tulisan berikutnya pada awal (None = belum ada). -> (dibaca, umur di akhir atau 'mati')
+            off,T=J[k][:2];dasar=None if u is None else -u
+            for n in range(n0,len(off)):
+                if dasar is not None and off[n]-dasar>=4:return False,'mati'
+                if baca[k][n]:return True,None
+                if tul[k][n] and dasar is None:dasar=off[n]
+            if dasar is not None and T-dasar>=4:return False,'mati'
+            return False,None if dasar is None else T-dasar
+        def sisi(k):
+            b,seq,(j,i)=blok[k]
+            if j=='jatuh':return [pos[i]]
+            if j=='keluar':return ['asing']
+            lo,E=D[i][0],D[i][3]
+            if E or j=='selesai':return ['selesai']
+            def ke(t):
+                t=((A+t)&0x7ff)-A;return pos.get(t,'asing')
+            if lo.k in('b','bal'):return [ke(i+1+lo.im)]
+            if lo.k in('jr','jalr'):return ['asing']
+            return [ke(i+1+lo.im),ke(i+2)]
+        memo={}
+        def perlu(z,u):
+            if z=='asing':return LUAR[jenis]
+            if z=='selesai':return LUAR[jenis] and jenis=='mac' and u is None
+            tumpuk=[(z,u)];lihat=set()
+            while tumpuk:
+                z,u=x=tumpuk.pop()
+                if x in lihat:continue
+                lihat.add(x)
+                if z in('asing','selesai'):
+                    if perlu(z,u):return True
+                    continue
+                r,v=jalan(z,0,u)
+                if r:return True
+                if v!='mati':tumpuk+=[(y,v) for y in sisi(z)]
+            return False
+        H={}
+        for k in range(len(blok)):
+            seq=blok[k][1]
+            for n in range(len(seq)):
+                if not tul[k][n]:continue
+                r,v=jalan(k,n+1,None)
+                if r:H[(k,n)]='dalam';continue
+                if v=='mati':continue
+                e={m for m,z in enumerate(sisi(k)) if memo.setdefault((z,v),None) or perlu(z,v)}
+                if e:H[(k,n)]='dalam' if any(D[i][0].k in STALL for i in seq[n:]) else e
+            d=[n for n in range(len(seq)) if H.get((k,n))=='dalam']
+            if d:
+                for n in range(d[-1]):
+                    if (k,n) in H:H[(k,n)]='dalam'          # urutan antrean harus menurut waktu
+        return H
+    AM=antrean('mac');AC=antrean('clip')
     rf=set();wf=set();ri=set();wi=set();racc=wacc=False
     for lo,up,I,E,l in D:
         for o in(lo,up):rf|=set(o.rf)
@@ -325,12 +406,6 @@ def program(idx,A,P,entri):
     for k,(b,seq,akhir) in enumerate(blok):
         jepit={};alir(k,KT[k],jepit)
         off,T,_=J[k];w('L%x: {'%(A+b));tunda=None;kick=None
-        # FMAC yang flagnya masih bisa dibaca blok lain
-        def keluarflag(n,jenis):
-            for m in range(n+1,len(seq)):
-                lo,up=D[seq[m]][:2]
-                if (up.flag if jenis=='mac' else (up.k=='clip' or lo.k=='fcset')) and off[m]+4<=T:return False
-            return True
         def JF(r,i):return ('jepit(f%d)' if r in jepit[i] else 'f%d')%r
         dipakai=set()
         for n,i in enumerate(seq):
@@ -352,7 +427,7 @@ def program(idx,A,P,entri):
             elif L=='ialu':pre.append('const int32_t ix = i16(i%d %s i%d);'%(lo.is_,lo.op,lo.it))
             elif L=='fcset':pass
             elif L in('fcand','fcor','fceq','fcget'):
-                m_=cari(seq,off,n,'clip');c='k_%d'%m_ if m_ is not None else 'lihat(s.kv, s.kt, s.kk, %s)'%t
+                m_=cari(seq,off,n,'clip');c='k_%d'%m_ if m_ is not None else 'cw' if (k,n) in PAKAI_CW else 'lihat(s.kv, s.kt, s.kk, %s)'%t
                 pre.append('const int32_t ix = %s;'%({'fcand':'(%s & 0x%xu) != 0','fcor':'(%s | 0x%xu) == 0xFFFFFFu','fceq':'%s == 0x%xu'}[L]%(c,lo.imm) if L!='fcget' else '%s & 0xFFF'%c))
             elif L=='fmand':
                 m_=cari(seq,off,n,'mac');c='m_%d'%m_ if m_ is not None else 'lihatm(s, %s)'%t
@@ -392,7 +467,8 @@ def program(idx,A,P,entri):
             if n+1<len(seq) and D[seq[n+1]][0].k in BR and lo.tunda and lo.wi:w('        const int32_t sebelum = i%d;'%lo.wi)
             if up.q:w('        if (qr - (%s) <= 0) q = qn;'%t)
             if L=='xgkick':w('        uint32_t kx%d;'%n)
-            fl=up.flag and (n in dipakai or (hidup_mac[k] and keluarflag(n,'mac')))
+            fl=up.flag and (n in dipakai or (k,n) in AM)
+            if isinstance(AM.get((k,n)),set):w('        V4 u_%d;'%n)
             if n in dipakai:w('        uint32_t m_%d;'%n)
             cl=up.k=='clip' or L=='fcset'
             if cl:w('        uint32_t k_%d;'%n)
@@ -408,12 +484,13 @@ def program(idx,A,P,entri):
                     e='macf<%d>(ux)'%up.d
                     if n in dipakai:
                         w('            m_%d = %s;'%(n,e));e='m_%d'%n
-                    if hidup_mac[k] and keluarflag(n,'mac'):w('            antrem<%d>(s, ux, %s + 4);'%(up.d,t))
+                    if isinstance(AM.get((k,n)),set):w('            u_%d = ux;'%n)
+                    if AM.get((k,n))=='dalam':w('            antrem<%d>(s, ux, %s + 4);'%(up.d,t))
             if up.k=='clip':w('            cw = klip(cw, f%d, f%d);'%(up.fs,up.ft))
             if L=='fcset':w('            cw = 0x%x;'%lo.imm)
             if cl:
                 w('            k_%d = cw;'%n)
-                if hidup_clip[k] and keluarflag(n,'clip'):w('            antre(s.kv, s.kt, s.kk, cw, %s + 4);'%t)
+                if AC.get((k,n))=='dalam':w('            antre(s.kv, s.kt, s.kk, cw, %s + 4);'%t)
             if lo.wf and not up.wf==lo.wf[0]:
                 r,d_=lo.wf[:2];x='jepit(lx)' if (k,n,'lo') in BERSIH else 'lx'
                 w('            f%d = campur<%d>(f%d, %s);'%(r,d_ if HL[(k,n)].get(r,0)&~d_ else 15,r,x))
@@ -428,6 +505,16 @@ def program(idx,A,P,entri):
         if kick is not None:w('        kofVuKick(s, kx%d);'%kick)
         if T:w('        cyc += %d;'%T)
         j,i=akhir
+        def sisi_keluar(m):
+            r=[]
+            for n in range(len(seq)):
+                if isinstance(AM.get((k,n)),set) and m in AM[(k,n)]:r.append('antrem<%d>(s, u_%d, cyc + %d);'%(D[seq[n]][1].d,n,off[n]+4-T))
+                if isinstance(AC.get((k,n)),set) and m in AC[(k,n)]:r.append('antre(s.kv, s.kt, s.kk, k_%d, cyc + %d);'%(n,off[n]+4-T))
+            return ' '.join(r)
+        bercabang=j=='cabang' and D[i][0].k in('ib','ibz') and not D[i][3]
+        if not bercabang:
+            x=sisi_keluar(0)
+            if x:w('        '+x)
         if j=='jatuh':w('        goto L%x;'%(A+i))
         elif j=='keluar':w('        hasil = VU_ASING | 0x%x; goto keluar;'%((A+i)&0x7ff))
         elif j=='selesai':w('        hasil = VU_SELESAI | 0x%x; goto keluar;'%((A+i+2)&0x7ff))
@@ -441,7 +528,11 @@ def program(idx,A,P,entri):
                 w('        hasil = VU_SELESAI | %s; goto keluar;'%nx)
             elif lo.k in('b','bal'):w('        '+lompat(i+1+lo.im))
             elif lo.k in('jr','jalr'):w('        pc = tuju; goto ulang;')
-            else:w('        if (ambil) %s'%lompat(i+1+lo.im));w('        '+lompat(i+2))
+            else:
+                x,y=sisi_keluar(0),sisi_keluar(1)
+                w('        if (ambil) %s'%('{ %s %s }'%(x,lompat(i+1+lo.im)) if x else lompat(i+1+lo.im)))
+                if y:w('        '+y)
+                w('        '+lompat(i+2))
         w('    }')
     w('keluar:\n    s.acc = acc; s.q = q; s.qn = qn; s.i = I; s.p = p; s.pn = pn; s.cyc = cyc; s.qr = qr; s.pr = pr; s.cw = cw;')
     w('    '+' '.join('s.vf[%d] = f%d;'%(r,r) for r in sorted(wf)))

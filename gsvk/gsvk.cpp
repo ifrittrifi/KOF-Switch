@@ -159,7 +159,7 @@ private:
         }
     }
     // ---- antrean satu penulis satu pembaca ----
-    static constexpr uint32_t RING = 16u << 20;
+    static constexpr uint32_t RING = 4u << 20;       // satu frame ramai 1,75 MB dan pengirim paling jauh satu frame di depan
     std::vector<uint8_t> m_ring; std::atomic<uint64_t> m_tulis{0}, m_baca{0}; uint64_t m_siap = 0, m_dikirim = 0; std::atomic<uint64_t> m_tampil{0};
     std::atomic<bool> m_tidur{false}, m_henti{false}; std::mutex m_kunci; std::condition_variable m_cv, m_cvHabis; std::thread m_utas;
     void bangun() { std::lock_guard<std::mutex> l(m_kunci); m_cv.notify_one(); }
@@ -167,7 +167,9 @@ private:
     {
         const uint32_t besar = uint32_t((n + sizeof(Kepala) + 7) & ~size_t(7)); uint64_t t = m_siap;
         const uint32_t sisa = RING - uint32_t(t % RING);
-        if (sisa < besar + sizeof(Kepala)) {                                          // tidak muat sampai ujung: mulai lagi dari depan
+        // Mulai lagi dari depan bila tidak muat sampai ujung, atau bila antrean sudah habis dibaca: bagian depan masih ada di
+        // cache, sedangkan berjalan terus sepanjang cincin berarti selalu menulis dan membaca RAM dingin.
+        if (sisa < besar + sizeof(Kepala) || (RING - sisa >= (768u << 10) && m_baca.load(std::memory_order_acquire) == t)) {
             ruang(t + sisa); *reinterpret_cast<Kepala *>(&m_ring[t % RING]) = {J_LOMPAT, sisa}; t += sisa;
         }
         ruang(t + besar);

@@ -53,6 +53,11 @@ file(GLOB VU_SRC ${GENVU}/*.cpp)
 add_library(vu OBJECT ${VU_SRC})
 target_include_directories(vu PRIVATE runtime)
 target_compile_options(vu PRIVATE -O2)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  # Program VU memakai hampir semua register. Opsi ini mencegah GCC memindahkan hitungan lintas blok yang malah menambah
+  # simpan/muat ke tumpukan: instruksi per frame g42 -5%, g68 -9%.
+  target_compile_options(vu PRIVATE -fno-tree-pre -fno-gcse -fno-split-paths -fno-thread-jumps)
+endif()
 
 # Perender: gsvk = inti umum, profil/kof = khusus game ini.
 set(VULKAN_HEADERS "" CACHE PATH "folder include Vulkan-Headers")

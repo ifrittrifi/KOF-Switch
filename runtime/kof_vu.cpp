@@ -4,6 +4,7 @@
 #include "runtime/ps2_vu1.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/gs/ps2_gif_arbiter.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <unordered_map>
@@ -11,6 +12,14 @@
 #include <string>
 #include <atomic>
 extern std::atomic<uint64_t> g_kofVsync;
+
+#if defined(__aarch64__)
+#include <arm_acle.h>
+#define KOF_CRC(a, x) __crc32cd(a, x)
+#else
+#include <nmmintrin.h>
+#define KOF_CRC(a, x) uint32_t(_mm_crc32_u64(a, x))
+#endif
 
 #ifdef KOF_UJI_VU
 void kofVuAktif(const uint32_t *x, unsigned n);
@@ -21,12 +30,41 @@ struct Slot { uint16_t n = 0; uint64_t sidik = 0; };
 Slot g_slot[2048];                       // unggahan MPG terakhir per alamat pasangan
 const KofVuGambar *g_aktif[8]; unsigned g_nAktif = 0; bool g_kotor = true;
 std::unordered_multimap<uint64_t, const KofVuGambar *> g_kepala;
+// Awal potongan yang terisi, satu bit per alamat, dan sidik gabungannya. Game menukar program berkali-kali per frame, jadi
+// susunan yang pernah ditemui diambil dari peta, bukan dicari ulang di 2048 alamat.
+uint64_t g_isi[32], g_susunan = 0;
+struct Susunan { const KofVuGambar *aktif[8]; unsigned n; };
+std::unordered_map<uint64_t, Susunan> g_kenal;
+uint64_t campurSlot(unsigned a, const Slot &s) { uint64_t h = (s.sidik ^ uint64_t(a) << 48 ^ s.n) * 0x9E3779B97F4A7C15ull; return h ^ h >> 29; }
+void kosongkan(unsigned a) { if (!g_slot[a].n) return; g_susunan -= campurSlot(a, g_slot[a]); g_slot[a].n = 0; g_isi[a >> 6] &= ~(1ull << (a & 63)); }
+void isikan(unsigned a, uint16_t n, uint64_t sidik) { g_slot[a] = {n, sidik}; g_susunan += campurSlot(a, g_slot[a]); g_isi[a >> 6] |= 1ull << (a & 63); }
+template <class F> void tiapIsi(unsigned dari, unsigned sampai, F f)          // [dari, sampai)
+{
+    for (unsigned k = dari >> 6; k < 32 && k * 64 < sampai; ++k) {
+        uint64_t b = g_isi[k]; if (k == dari >> 6) b &= ~0ull << (dari & 63);
+        for (; b; b &= b - 1) { const unsigned a = k * 64 + unsigned(__builtin_ctzll(b)); if (a >= sampai) return; f(a); }
+    }
+}
+#if !defined(__aarch64__)
+__attribute__((target("sse4.2")))
+#endif
+uint64_t sidikKode(const uint8_t *p, unsigned n)   // sidik lambat (dipakai tabel) lewat sidik CRC yang murah
+{
+    uint32_t a = 0x9E3779B9u, b = 0x85EBCA6Bu; const unsigned n0 = n; const uint8_t *q = p;
+    for (; n >= 2; n -= 2, q += 16) { uint64_t x[2]; std::memcpy(x, q, 16); a = KOF_CRC(a, x[0]); b = KOF_CRC(b, x[1] ^ x[0] << 1); }
+    if (n) { uint64_t x; std::memcpy(&x, q, 8); a = KOF_CRC(a, x); }
+    static std::unordered_map<uint64_t, uint64_t> peta;
+    const uint64_t k = (uint64_t(a) << 32 | b) + n0 * 0x9E3779B97F4A7C15ull;
+    auto [i, baru] = peta.try_emplace(k, 0); if (baru) i->second = kofVuSidik(p, n0);
+    return i->second;
+}
 
 void cariGambar()
 {
     if (g_kepala.empty())
         for (unsigned i = 0; i < g_vuJumlah; ++i) g_kepala.emplace(g_vuKeping[g_vuGambar[i].keping].sidik, &g_vuGambar[i]);
-    static uint16_t alamat[64]; static unsigned na = 0;
+    g_kotor = false;
+    if (auto i = g_kenal.find(g_susunan); i != g_kenal.end()) { g_nAktif = i->second.n; std::memcpy(g_aktif, i->second.aktif, sizeof g_aktif); return; }
     g_nAktif = 0;
     for (unsigned a = 0; a < 2048; ++a) {
         if (!g_slot[a].n) continue;
@@ -42,18 +80,24 @@ void cariGambar()
         }
         if (pilih && g_nAktif < 8) { g_aktif[g_nAktif++] = pilih; a += pilih->n - 1; }
     }
-    (void)alamat; (void)na; g_kotor = false;
+    Susunan &k = g_kenal[g_susunan]; k.n = g_nAktif; std::memcpy(k.aktif, g_aktif, sizeof g_aktif);
 }
+}
+
+// true = kode yang diunggah persis sama dengan yang sudah terpasang, jadi tidak ada yang perlu dikerjakan.
+bool kofVuSama(uint32_t alamatByte, const uint8_t *kode, const uint8_t *data, uint32_t byte)
+{
+    return g_slot[alamatByte / 8].n == byte / 8 && std::memcmp(kode + alamatByte, data, byte) == 0;
 }
 
 void kofVuUnggah(uint32_t alamatByte, const uint8_t *data, uint32_t byte)
 {
     const unsigned a = alamatByte / 8, n = byte / 8;
-    const uint64_t s = kofVuSidik(data, n);
+    const uint64_t s = sidikKode(data, n);
     if (g_slot[a].n == n && g_slot[a].sidik == s) return;
-    for (unsigned i = a; i < a + n && i < 2048; ++i) g_slot[i].n = 0;        // yang tertimpa tidak utuh lagi
-    for (unsigned i = a > 255 ? a - 255 : 0; i < a; ++i) if (g_slot[i].n && i + g_slot[i].n > a) g_slot[i].n = 0;
-    g_slot[a] = {uint16_t(n), s}; g_kotor = true;
+    tiapIsi(a, std::min(a + n, 2048u), [](unsigned i) { kosongkan(i); });        // yang tertimpa tidak utuh lagi
+    tiapIsi(a > 255 ? a - 255 : 0, a, [&](unsigned i) { if (i + g_slot[i].n > a) kosongkan(i); });
+    isikan(a, uint16_t(n), s); g_kotor = true;
 }
 
 static PS2Memory *g_mem = nullptr;
@@ -92,10 +136,10 @@ bool kofVuJalan(VU1State &st, uint8_t *mem, PS2Memory *memory)
         static FILE *f = std::fopen(std::string(rk, size_t(std::strrchr(rk, ':') - rk)).c_str(), "wb");
         uint32_t n = g_nAktif; std::fwrite(&n, 4, 1, f);
         for (unsigned i = 0; i < g_nAktif; ++i) { const uint32_t x = uint32_t(g_aktif[i] - g_vuGambar); std::fwrite(&x, 4, 1, f); }
-        std::fwrite(&st, sizeof st, 1, f); std::fwrite(mem, 1, 0x4000, f); std::fflush(f);
+        std::fwrite(&st, 664, 1, f); std::fwrite(mem, 1, 0x4000, f); std::fflush(f);
     }
 #endif
-    std::memcpy(s.vf, st.vf, sizeof st.vf); std::memcpy(&s.acc, st.acc, 16); std::memcpy(s.vi, st.vi, sizeof st.vi);
+    static_assert(alignof(VU1State) >= 16); s.vf = reinterpret_cast<V4 *>(&st.vf[0][0]); s.vi = reinterpret_cast<int32_t *>(&st.vi[0]); std::memcpy(&s.acc, st.acc, 16);
     s.q = s.qn = st.q; s.p = s.pn = st.p; s.i = st.i; s.r = st.r; s.cw = st.clip; s.cyc = s.qr = s.pr = 0;
     for (int k = 0; k < 8; ++k) { s.mv[k] = dari_int(int32_t(st.mac)); s.md[k] = 0; s.mt[k] = 0; s.kv[k] = st.clip; s.kt[k] = 0; }
     s.top = st.top; s.itop = st.itop; s.mem = mem;
@@ -123,7 +167,7 @@ bool kofVuJalan(VU1State &st, uint8_t *mem, PS2Memory *memory)
             std::fprintf(stderr, "\n");
         }
     }
-    std::memcpy(st.vf, s.vf, sizeof st.vf); std::memcpy(st.acc, &s.acc, 16); std::memcpy(st.vi, s.vi, sizeof st.vi);
+    std::memcpy(st.acc, &s.acc, 16);
     st.q = s.qn; st.p = s.pn; st.i = s.i; st.clip = s.cw; st.mac = macb(s.mv[s.mk], s.md[s.mk]); st.pc = pc * 8;
     return selesai;
 }

@@ -1,3 +1,4 @@
+#include <array>
 #include "vram.h"
 #include "runtime/gs/ps2_gs_common.h"
 #include "runtime/gs/ps2_gs_psmct16.h"
@@ -110,6 +111,22 @@ bool Clut::muat(const uint8_t *v, const GSTex0Reg &t, const GSTexClutReg &c)
     const bool ekor = t.csm == 0 && !e && n == 256;     // CSM1 32-bit: hanya entri sesudah CSA yang dimuat
     bool ubah = false;
     auto taruh = [&](unsigned i, uint16_t x) { ubah |= isi[i] != x; isi[i] = x; };
+    if (t.csm == 0) {
+        // CSM1 selalu 16x16 mulai dari satu blok: letak tiap entri tetap, cukup dihitung sekali per format.
+        static const auto letak = [] {
+            std::array<std::array<uint16_t, 256>, 3> r;
+            for (unsigned f = 0; f < 3; ++f) for (unsigned i = 0; i < 256; ++i) { const unsigned s = (i & ~0x18u) | (i & 8) << 1 | (i & 16) >> 1; r[f][i] = uint16_t(alamat(f == 0 ? GS_PSM_CT32 : f == 1 ? GS_PSM_CT16 : GS_PSM_CT16S, 0, 1, s & 15, s >> 4)); }
+            return r;
+        }();
+        const uint16_t *l = letak[!e ? 0 : t.cpsm == GS_PSM_CT16 ? 1 : 2].data(); const uint32_t awal = t.cbp * 256u; constexpr uint32_t T = VRAM_BYTE - 1; uint32_t beda = 0;
+        if (e) for (unsigned i = 0; i < n; ++i) { uint16_t h; std::memcpy(&h, v + ((awal + l[i]) & T), 2); uint16_t &o = isi[(dasar + i) & 511u]; beda |= o ^ h; o = h; }
+        else for (unsigned i = ekor ? dasar : 0; i < n; ++i) {
+            uint32_t h; std::memcpy(&h, v + ((awal + l[i]) & T), 4); const unsigned d = (ekor ? i : dasar + i) & 255u;
+            beda |= (isi[d] | uint32_t(isi[d + 256]) << 16) ^ h; isi[d] = uint16_t(h); isi[d + 256] = uint16_t(h >> 16);
+        }
+        if (beda) ++versi;
+        return beda != 0;
+    }
     for (unsigned i = ekor ? dasar : 0; i < n; ++i) {
         uint32_t x, y, w = 1;
         if (t.csm == 0) { const unsigned s = (i & ~0x18u) | (i & 8) << 1 | (i & 16) >> 1; x = s & 15; y = s >> 4; }
