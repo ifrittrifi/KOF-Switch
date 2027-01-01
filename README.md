@@ -1,10 +1,10 @@
 # KOF-Switch
-The King of Fighters 2006 (PS2, SLUS-21365, NTSC-U) untuk Nintendo Switch: rekompilasi statis, render Vulkan 2x lewat MesaBO2-Switch.
+The King of Fighters 2006 (PS2, SLUS-21365, NTSC-U) untuk Nintendo Switch: rekompilasi statis, render 2x lewat deko3d (`gsdk/`) atau Vulkan (MesaBO2-Switch).
 
 **Repo ini berisi kode game dan harus tetap privat.**
 
 ## Pasang
-1. Ambil `KOF-Switch.nro` dari Actions > `no-cache-build` (cepat, hanya yang berubah) atau `full-build` (semua dari nol) > artefak KOF-Switch. Simpan `.map.gz`-nya (untuk membaca log bila jatuh).
+1. Ambil `KOF-Switch.nro` dari Actions > `no-cache-build` (cepat, hanya yang berubah) atau `full-build` (semua dari nol); pilih jalur `deko3d` (bawaan) atau `vulkan` > artefak `KOF-Switch-deko3d` atau `KOF-Switch`. Simpan `.map.gz`-nya (untuk membaca log bila jatuh).
 2. Salin NRO ke `/switch/KOF-Switch/`, dan **isi disc** (SLUS_213.65, SYSTEM.CNF, *.AFS, *.SFD, folder MODULES) ke `/switch/KOF-Switch/disc/`.
 3. Jalankan dari hbmenu dalam mode aplikasi (tahan R saat membuka sebuah game), bukan dari album.
 
@@ -29,7 +29,7 @@ Analog kiri atau tombol arah = gerak. B/A/Y/X = silang/bulat/kotak/segitiga menu
 | rekam | true | perekam kinerja `KOF-Switch.profil` (maks. 24 MB, ditulis ulang tiap main) |
 
 ## Susunan
-`gsvk/` perender GS umum (bisa dipakai game PS2 lain) · `profil/kof/` jalan pintas khusus game ini · `runtime/` panggilan langsung, VU1, cheat ·
+`gsvk/` perender GS umum (bisa dipakai game PS2 lain) · `gsdk/` jalur GPU deko3d · `profil/kof/` jalan pintas khusus game ini · `runtime/` panggilan langsung, VU1, cheat ·
 `host/` Switch dan simulasi · `tools/` penerjemah dan build.
 
-Lisensi GPLv3 (turunan PS2Recomp). Memakai MesaBO2-Switch dan sse2neon.
+Lisensi GPLv3 (turunan PS2Recomp). Memakai MesaBO2-Switch, deko3d (zlib) dan sse2neon; shader dikompilasi dengan uam dari mgr-nx-deko.

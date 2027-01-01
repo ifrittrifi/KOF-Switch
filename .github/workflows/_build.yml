@@ -1,7 +1,9 @@
 # Job bersama untuk full-build.yml dan no-cache-build.yml (tidak dijalankan sendiri).
 #  incremental=false: semua dikompilasi dari nol, lalu objeknya disimpan ke cache.
 #  incremental=true : objek dipulihkan dari cache; hanya sumber yang berubah dikompilasi ulang.
-# Hasil: artefak KOF-Switch (.nro + .map.gz dari kompilasi yang sama).
+#  jalur=deko3d : gambar langsung lewat deko3d. Hasil: artefak KOF-Switch-deko3d.
+#  jalur=vulkan : lewat MesaBO2-Switch (NVK). Hasil: artefak KOF-Switch.
+# Isi artefak: .nro + .map.gz dari kompilasi yang sama.
 name: _build
 on:
   workflow_call:
@@ -9,6 +11,10 @@ on:
       incremental:
         description: pakai objek dari cache
         type: boolean
+        required: true
+      jalur:
+        description: deko3d atau vulkan
+        type: string
         required: true
 permissions:
   contents: read
@@ -21,8 +27,16 @@ jobs:
         with: {path: mine, persist-credentials: false}
       - uses: actions/checkout@v4
         with: {repository: ifrittrifi/PS2Recomp, ref: ccc1655f4fe015b1615eb1a5d63e15acf6d69561, path: ps2recomp, persist-credentials: false}
-      - uses: actions/checkout@v4
+      - if: ${{ inputs.jalur == 'vulkan' }}
+        uses: actions/checkout@v4
         with: {repository: ifrittrifi/MesaBO2-Switch, ref: ec3db004e54066cacac044e3f051ec8e1e208472, path: mb, persist-credentials: false}
+      # Jalur deko3d: header Vulkan hanya untuk tipe data gsvk; uam = kompiler shader yang cacat jadwalnya sudah diperbaiki mgr-nx-deko
+      - if: ${{ inputs.jalur == 'deko3d' }}
+        uses: actions/checkout@v4
+        with: {repository: KhronosGroup/Vulkan-Headers, ref: b32b336a4e540ca06c830c48deee337b6f5bca20, path: vkh, persist-credentials: false}
+      - if: ${{ inputs.jalur == 'deko3d' }}
+        uses: actions/checkout@v4
+        with: {repository: tuancapoo/mgr-nx-deko, ref: d4bc16e72f772ffa4f0cf383a9a2fcced2536954, path: mgr, persist-credentials: false, sparse-checkout: app/thirdparty/uam}
       - uses: actions/checkout@v4
         with: {repository: DLTcollab/sse2neon, ref: 2272251cc3ad9cba8b8c47c4065811cfb396b802, path: sse2neon, persist-credentials: false}
       - name: Terjemahkan game
@@ -31,7 +45,15 @@ jobs:
           sudo apt-get install -y -qq ninja-build > /dev/null
           git -C ps2recomp apply "$PWD/mine/patches/ps2recomp.patch"
           mine/tools/bangun_kode.sh ps2recomp kode
+      - name: Shader deko3d
+        if: ${{ inputs.jalur == 'deko3d' }}
+        run: |
+          set -euo pipefail
+          cmake -S mgr/app/thirdparty/uam -B uam-b -G Ninja -DCMAKE_BUILD_TYPE=Release > uam.log
+          cmake --build uam-b --target uam_tool >> uam.log 2>&1 || { tail -40 uam.log; exit 1; }
+          python3 mine/tools/buat_shader_dk.py uam "$PWD/uam-b/uam" kode/shader.bin
       - name: SDK Mesa Horizon (dicek SHA-256)
+        if: ${{ inputs.jalur == 'vulkan' }}
         run: sh mb/tools/fetch-sdk.sh "$RUNNER_TEMP/sdk" | tail -n1 >> "$GITHUB_ENV"
       - name: Pulihkan cache objek
         if: ${{ inputs.incremental }}
@@ -40,8 +62,8 @@ jobs:
       - name: Runtime, perender, host (cepat, lebih dulu)
         run: |
           cat > bangun.sh <<'X'
-          docker run --rm -e MINE=/w/mine -e PS2RECOMP=/w/ps2recomp -e KODE=/w/kode -e MB=/w/mb -e SSE2NEON=/w/sse2neon -e MESA_SDK=/sdk \
-            -e CCACHE_DIR=/w/ccache -e B=/w/b -e OUT=/w/hasil -e VERSI="${GITHUB_SHA:0:7}" -v "$PWD:/w" -v "$MESA_SDK:/sdk:ro" devkitpro/devkita64:latest bash /w/mine/tools/bangun_switch.sh "$1"
+          docker run --rm -e MINE=/w/mine -e PS2RECOMP=/w/ps2recomp -e KODE=/w/kode -e MB=/w/mb -e SSE2NEON=/w/sse2neon -e MESA_SDK=/sdk -e JALUR="${{ inputs.jalur }}" -e VKH=/w/vkh \
+            -e CCACHE_DIR=/w/ccache -e B=/w/b -e OUT=/w/hasil -e VERSI="${GITHUB_SHA:0:7}" -v "$PWD:/w" ${MESA_SDK:+-v "$MESA_SDK:/sdk:ro"} devkitpro/devkita64:latest bash /w/mine/tools/bangun_switch.sh "$1"
           X
           set -o pipefail
           bash bangun.sh cepat 2>&1 | tee cepat.log
@@ -57,4 +79,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with: {name: log, path: "*.log", retention-days: 7, if-no-files-found: ignore}
       - uses: actions/upload-artifact@v4
-        with: {name: KOF-Switch, path: "hasil/*", if-no-files-found: error, retention-days: 14}
+        with: {name: "${{ inputs.jalur == 'deko3d' && 'KOF-Switch-deko3d' || 'KOF-Switch' }}", path: "hasil/*", if-no-files-found: error, retention-days: 14}

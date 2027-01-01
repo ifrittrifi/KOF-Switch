@@ -1,4 +1,4 @@
-// Host Nintendo Switch: libnx (tombol, suara, thread) + MesaBO2-Switch (NVK/Vulkan) untuk layar.
+// Host Nintendo Switch: libnx (tombol, suara, thread) + layar: MesaBO2-Switch (NVK/Vulkan), atau deko3d bila KOF_DEKO3D.
 // Keluar: tahan + dan - selama 1 detik. Log: sdmc:/switch/KOF-Switch/KOF-Switch.log
 #include "raylib.h"
 #include "analog.h"
@@ -6,7 +6,13 @@
 #include "profil_kof.h"
 #include "kof_cheat.h"
 #include "ps2_runtime.h"
+#ifdef KOF_DEKO3D
+#include "gsdk.h"
+#define LAYAR_FPS gsdk_fps
+#else
 #include <mesabo2/mesabo2.h>
+#define LAYAR_FPS mesabo2_fps
+#endif
 #include <condition_variable>
 #include <mutex>
 #include <switch.h>
@@ -57,13 +63,26 @@ void laporUtas()
         static u64 dorong = 0, buang = 0, habis = 0;
         const u64 d = spu2AudioPushedFrames(), b = spu2AudioLatencyDroppedFrames(), u = spu2AudioUnderruns();
         // kecepatan suara = waktu game / waktu nyata: di bawah 100% berarti game lambat dan suara pasti terputus
-        std::printf(" | layar %u fps | suara %.0f%% putus %llu buang %llu\n", mesabo2_fps(), 100.0 * double(d - dorong) / 48000.0 * double(armGetSystemTickFreq()) / double(kini - lalu),
+        std::printf(" | layar %u fps | suara %.0f%% putus %llu buang %llu\n", LAYAR_FPS(), 100.0 * double(d - dorong) / 48000.0 * double(armGetSystemTickFreq()) / double(kini - lalu),
                     (unsigned long long)(u - habis), (unsigned long long)(b - buang));
         dorong = d; buang = b; habis = u; std::fflush(stdout);
     }
     lalu = kini;
 }
 
+#ifdef KOF_DEKO3D
+// ---- layar: gambar akhir gsvk disalin ke swapchain deko3d (3 gambar, FIFO) ----
+std::unique_ptr<GSRasterBackend> buat()
+{
+    GsdkAtur k; k.jendela = nwindowGetDefault(); k.fps = kofOpsi().fps;
+    // Resolusi internal selalu 2x (1280x896); ini hanya ukuran gambar yang dikirim ke layar, mengikuti dok/genggam.
+    k.ukuran = [](uint32_t &w, uint32_t &h) { const bool dok = appletGetOperationMode() == AppletOperationMode_Console; w = dok ? 1920 : 1280; h = dok ? 1080 : 720; };
+    GsvkAlat a; GsvkLayar *l = nullptr;
+    if (!gsdk_mulai(k, a, l)) { std::printf("[layar] deko3d gagal\n"); std::fflush(stdout); return nullptr; }
+    GsvkAturan r; r.skala = 2; r.layar = l; r.profil = kofProfil(); r.utas = utasMulai;      // folder kosong: cache Vulkan tidak disentuh
+    return gsvk_buat(a, r);
+}
+#else
 // ---- layar: gambar akhir gsvk disalin ke swapchain MesaBO2 (FIFO) ----
 MesaBo2Context g_vk; bool g_vkOk = false;
 struct Layar : GsvkLayar {
@@ -87,6 +106,7 @@ std::unique_ptr<GSRasterBackend> buat()
     GsvkAturan r; r.skala = 2; r.layar = &g_layar; r.profil = kofProfil(); r.utas = utasMulai; r.folder = "/switch/KOF-Switch";
     return gsvk_buat(a, r);
 }
+#endif
 
 AudioCallback g_cb = nullptr;
 Thread g_audioThr; std::atomic<bool> g_audioRun{false}; bool g_audioOk = false;
