@@ -1,6 +1,8 @@
 # Aturan proyek KOF-Switch (dari pemilik repo)
 
-- Render memakai **MesaBO2-Switch** (Vulkan NVK). Simulasi PC memakai Vulkan yang sama lewat SwiftShader. Bukan OpenGL/deko3d.
+- Render memakai **MesaBO2-Switch** (Vulkan NVK). Simulasi PC memakai Vulkan yang sama lewat SwiftShader. Bukan OpenGL.
+  Kalau jalur Vulkan susah diperbaiki, boleh pindah ke deko3d, tetapi sebagai jalur baru yang tidak memengaruhi jalur Vulkan
+  (izin pemilik, 1 Jan 2027; referensi `aryajf/basara-2-nx`). Catatan ukuran: di build d4cfd26 MesaBO2 hanya 4,2% thread GS.
 - Render dibagi dua: `gsvk/` = inti umum GS->Vulkan (tidak boleh menyebut KOF, bisa dipakai game PS2 lain sebagai
   referensi, ada README cara memakainya) dan `profil/kof/` = jalan pintas khusus KOF (bisa dimatikan, game tetap tampil).
   Panggilan ke GPU dipisah supaya backend lain bisa ditambahkan nanti.

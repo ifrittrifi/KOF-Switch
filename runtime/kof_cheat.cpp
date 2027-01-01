@@ -205,13 +205,15 @@ void kofKaitPerintah(uint8_t *m, R5900Context *ctx, PS2Runtime *rt)
     m[stok] = uint8_t(lama); kofTulis<uint32_t>(m, cmd + 0x48, pilihan);
 }
 
+// Suara karakter selalu Jepang: nama "voice_u.afs" di data ELF diganti voice_j.afs sebelum game membaca apa pun (susunan
+// 2070 isinya sama). Jangan dilakukan di vblank: di konsol berkasnya sudah dicari sebelum vblank pertama.
+void kofSebelumMulai(uint8_t *m) { if (!std::memcmp(m + 0x77B168, "voice_u.afs", 11)) m[0x77B16E] = 'j'; }
+
 void kofCheat(uint8_t *m, uint64_t vsync)
 {
     const Atur &a = atur();
     if (a.buka && vsync % 30 == 0) bukaSemua(m);
-    // Suara karakter selalu Jepang: nama "voice_u.afs" di data game diganti voice_j.afs sebelum berkas dibuka (susunan 2070
-    // isinya sama), dan VOICESTYLE di Sound Options (0 = Jepang, 1 = Inggris) ditahan di 0.
-    if (!std::memcmp(m + 0x77B168, "voice_u.afs", 11)) m[0x77B16E] = 'j';
+    // VOICESTYLE di Sound Options (0 = Jepang, 1 = Inggris) ditahan di 0; berkasnya sendiri dialihkan di kofSebelumMulai.
     if (vsync > 600) m[0x785EFF] = 0;
     for (uint32_t i = 0; i < 2; ++i) {
         Minta &t = g_minta[i];

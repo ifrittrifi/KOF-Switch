@@ -273,7 +273,7 @@ index f493863..a009e12 100644
                      needsIndirectFallback = true;
                  }
 diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
-index 06d1dc1..bccd4fe 100644
+index 06d1dc1..dcc4d3f 100644
 --- a/ps2xRuntime/include/ps2_runtime.h
 +++ b/ps2xRuntime/include/ps2_runtime.h
 @@ -16,6 +16,7 @@
@@ -307,7 +307,7 @@ index 06d1dc1..bccd4fe 100644
  
 -    inline GS &gs() { return m_gs; }
 +    // Dipakai stub di thread game: tunggu thread grafis supaya urutan register tetap benar.
-+    inline GS &gs() { m_memory.grafisTuntas(); return m_gs; }
++    inline GS &gs() { m_memory.grafisTuntas(); m_gs.tuntaskan(); return m_gs; }
 +    void tampilVsync();
 +    std::atomic<uint32_t> m_tampilTunda{0};
 +    std::mutex m_tampilKunci;
@@ -382,10 +382,10 @@ index cfacd16..af50f8b 100644
      std::thread::id m_executorThread{};
      std::atomic<bool> m_running{false};
 diff --git a/ps2xRuntime/include/runtime/gs/gs_backend.h b/ps2xRuntime/include/runtime/gs/gs_backend.h
-index 3f00d01..34dae17 100644
+index 3f00d01..0fb5b4d 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_backend.h
 +++ b/ps2xRuntime/include/runtime/gs/gs_backend.h
-@@ -31,4 +31,12 @@ public:
+@@ -31,4 +31,17 @@ public:
      virtual void WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value) = 0;
      virtual void SnapshotVram(std::vector<uint8_t> &out) const = 0;
      virtual GSTransferSnapshot GetTransferSnapshot() const = 0;
@@ -397,20 +397,27 @@ index 3f00d01..34dae17 100644
 +    virtual void Prim(const GSVertex *, int, GSPrimType, bool) {}
 +    // Backend yang menampilkan sendiri: dipanggil tiap vblank di thread game.
 +    virtual void Tampil(const GSPresentationRequest &) {}
++    // Paket GIF mentah disalin ke antrean backend; `olah` memanggil balik penerjemah GS di thread backend, berurutan dengan
++    // gambar dan tampilan lain. false = tidak didukung, pemanggil mengolahnya sendiri.
++    virtual bool PaketTunda(const uint8_t *, uint32_t, void (*)(void *, const uint8_t *, uint32_t), void *) { return false; }
++    virtual void GambarTunda(const uint8_t *data, uint32_t sizeBytes) { UploadImage(data, sizeBytes); }   // isi IMAGE, selalu lewat antrean
++    virtual void Tuntaskan() {}                          // tunggu antrean kosong sebelum menyentuh keadaan GS dari thread lain
  };
 diff --git a/ps2xRuntime/include/runtime/gs/gs_frontend.h b/ps2xRuntime/include/runtime/gs/gs_frontend.h
-index 4c3f641..402d582 100644
+index 4c3f641..b0bc2cc 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_frontend.h
 +++ b/ps2xRuntime/include/runtime/gs/gs_frontend.h
-@@ -107,6 +107,7 @@ public:
+@@ -107,6 +107,9 @@ public:
      void setRasterBackend(std::unique_ptr<GSRasterBackend> backend);
  
      void processGIFPacket(const uint8_t *data, uint32_t sizeBytes);
++    void terimaPaket(const uint8_t *data, uint32_t sizeBytes);      // dari thread grafis: antre ke backend bila bisa
++    void tuntaskan() { if (m_backend) m_backend->Tuntaskan(); }
 +    void isiGambar(const uint8_t *data, uint32_t sizeBytes);   // isi tag IMAGE yang dikirim terpisah dari tagnya
      bool processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes);
      void uploadImageNative(uint64_t bitbltbuf,
                             uint64_t trxpos,
-@@ -130,6 +131,9 @@ public:
+@@ -130,6 +133,9 @@ public:
      void setDebugHistoryPaused(bool paused);
      bool getPreferredDisplaySource(GSFrameReg &outSource, uint32_t &outDestFbp) const;
      void latchHostPresentationFrame();
@@ -420,7 +427,7 @@ index 4c3f641..402d582 100644
      bool copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
                                            uint32_t &outWidth,
                                            uint32_t &outHeight,
-@@ -159,6 +163,7 @@ private:
+@@ -159,6 +165,7 @@ private:
                                     const uint8_t *data,
                                     uint32_t sizeBytes);
      void vertexKick(bool drawing);
@@ -428,7 +435,7 @@ index 4c3f641..402d582 100644
  
      void recordDebugEventUnlocked(GSDebugHistoryEntry entry);
      GSDebugHistoryEntry makeDebugEventUnlocked(GSDebugEventKind kind) const;
-@@ -215,6 +220,9 @@ private:
+@@ -215,6 +222,9 @@ private:
      GSVertex m_vtxQueue[kMaxVerts];
      int m_vtxCount = 0;
      int m_vtxIndex = 0;
@@ -739,7 +746,7 @@ index 0000000..b12a2d5
 +    }
 +}
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index 2ded06e..5b3b964 100644
+index 2ded06e..1b350f8 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -10,6 +10,34 @@
@@ -871,7 +878,19 @@ index 2ded06e..5b3b964 100644
      assertExecutor();
      std::vector<int> completed;
      for (const auto &[id, candidate] : m_threads)
-@@ -1668,6 +1724,7 @@ void EeScheduler::makeRunning(GuestThread &item)
+@@ -1512,6 +1568,11 @@ EeKernelSnapshot EeScheduler::snapshot() const
+ 
+ void EeScheduler::publishSnapshot()
+ {
++    // Cuplikan diagnostik untuk panel debug: tiga vektor dan pengurutan di tiap ganti utas. Selama berjalan tidak ada pembacanya.
++    if (m_running.load(std::memory_order_relaxed))
++    {
++        return;
++    }
+     EeKernelSnapshot next{};
+     next.sequence = ++m_snapshotSequence;
+     next.eeCycle = m_eeCycle;
+@@ -1668,6 +1729,7 @@ void EeScheduler::makeRunning(GuestThread &item)
  
  void EeScheduler::makeDormant(GuestThread &item)
  {
@@ -879,25 +898,55 @@ index 2ded06e..5b3b964 100644
      removeReady(item);
      removeFromWaitObject(item);
      item.status = EeThreadStatus::Dormant;
-@@ -1809,7 +1866,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1781,14 +1843,23 @@ void EeScheduler::processPendingEvents()
+             dispatchIrq(false, 9u + timer);
+         }
+     }
+-    std::deque<EeEvent> pending;
++    // Membuat std::deque saja sudah dua alokasi, dan fungsi ini jalan ratusan kali per frame: hanya bila memang ada isinya.
++    bool adaPeristiwa;
+     {
+         std::lock_guard lock(m_eventMutex);
+-        pending.swap(m_events);
++        adaPeristiwa = !m_events.empty();
+     }
+-    for (const EeEvent &event : pending)
++    if (adaPeristiwa)
+     {
+-        processEvent(event);
++        std::deque<EeEvent> pending;
++        {
++            std::lock_guard lock(m_eventMutex);
++            pending.swap(m_events);
++        }
++        for (const EeEvent &event : pending)
++        {
++            processEvent(event);
++        }
+     }
+ 
+     {
+@@ -1809,7 +1880,6 @@ void EeScheduler::processDueDeadlines()
          std::chrono::steady_clock::time_point pacingDeadline{};
          {
              std::unique_lock lock(m_eventMutex);
 -            const auto now = std::chrono::steady_clock::now();
-+            const auto now = kofNow();
              for (const ScheduledEvent &item : m_deadlines)
              {
                  if (item.deadlineCycle <= m_eeCycle &&
-@@ -1828,7 +1885,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1826,9 +1896,9 @@ void EeScheduler::processDueDeadlines()
+                 return;
+             }
  
-             if (now < pacingDeadline)
+-            if (now < pacingDeadline)
++            if (kofNow() < pacingDeadline)
              {
 -                m_eventCv.wait_until(lock, pacingDeadline, [this]()
 +                m_eventCv.wait_until(lock, kofTunggu(pacingDeadline), [this]()
                                       { return !m_events.empty() ||
                                                m_stopRequested.load(std::memory_order_acquire); });
                  if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
-@@ -1838,7 +1895,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1838,7 +1908,7 @@ void EeScheduler::processDueDeadlines()
                  }
              }
  
@@ -906,7 +955,7 @@ index 2ded06e..5b3b964 100644
              auto firstFuture = std::partition(m_deadlines.begin(), m_deadlines.end(),
                                                [this, pacedNow](const ScheduledEvent &item)
                                                { return item.deadlineCycle <= m_eeCycle &&
-@@ -1879,7 +1936,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1879,7 +1949,7 @@ void EeScheduler::processDueDeadlines()
                  // time) is re-anchored to now. Chaining from the missed deadline would leave a
                  // backlog of past deadlines that fire back-to-back once the load drops, running
                  // the game faster than real time until the debt is repaid.
@@ -915,7 +964,7 @@ index 2ded06e..5b3b964 100644
                  const auto hostBase = (now - scheduled.hostDeadline > kVBlankPeriod) ? now : scheduled.hostDeadline;
                  scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
                                hostBase + kVBlankDuration,
-@@ -2062,7 +2119,7 @@ void EeScheduler::waitForEvent()
+@@ -2062,7 +2132,7 @@ void EeScheduler::waitForEvent()
      }
      if (hasTimerDeadline)
      {
@@ -924,7 +973,7 @@ index 2ded06e..5b3b964 100644
          if (timerHostDeadline < hostDeadline)
          {
              deadlineCycle = m_eeCycle + timerCycles;
-@@ -2070,7 +2127,7 @@ void EeScheduler::waitForEvent()
+@@ -2070,7 +2140,7 @@ void EeScheduler::waitForEvent()
          }
      }
  
@@ -1147,23 +1196,22 @@ index 010bda4..ef8ca49 100644
      {
          SubmitNow(batch);
 diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
-index 9281d5f..8317917 100644
+index 9281d5f..0f2759b 100644
 --- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
-@@ -524,6 +524,12 @@ GSPresentationRequest GS::buildPresentationRequestUnlocked() const
+@@ -524,6 +524,11 @@ GSPresentationRequest GS::buildPresentationRequestUnlocked() const
      return request;
  }
  
 +void GS::tampilVsync(const GSPresentationRequest &q)
 +{
-+    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
-+    m_backend->Tampil(q);
++    m_backend->Tampil(q);                            // tanpa kunci: bisa menunggu thread backend yang sedang memegangnya
 +}
 +
  void GS::latchHostPresentationFrame()
  {
      GSPresentationRequest request{};
-@@ -638,6 +644,125 @@ bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
+@@ -638,6 +643,125 @@ bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
      return true;
  }
  
@@ -1289,7 +1337,7 @@ index 9281d5f..8317917 100644
  void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
  {
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
-@@ -695,7 +820,36 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+@@ -695,7 +819,36 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
          for (uint32_t i = 0; i < nreg; ++i)
              regs[i] = static_cast<uint8_t>((tagHi >> (i * 4)) & 0xF);
  
@@ -1327,7 +1375,7 @@ index 9281d5f..8317917 100644
          {
              for (uint32_t loop = 0; loop < nloop; ++loop)
              {
-@@ -731,7 +885,8 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+@@ -731,7 +884,8 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
              uint32_t imageBytes = nloop * 16;
              if (offset + imageBytes > sizeBytes)
                  imageBytes = sizeBytes - offset;
@@ -1337,7 +1385,7 @@ index 9281d5f..8317917 100644
              offset += imageBytes;
          }
      }
-@@ -1068,6 +1223,45 @@ void GS::writeRegister(uint8_t regAddr, uint64_t value)
+@@ -1068,6 +1222,45 @@ void GS::writeRegister(uint8_t regAddr, uint64_t value)
  
  void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
  {
@@ -1383,7 +1431,7 @@ index 9281d5f..8317917 100644
      const bool interestingReg =
          regAddr == GS_REG_PRIM ||
          regAddr == GS_REG_RGBAQ ||
-@@ -1525,87 +1719,12 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+@@ -1525,87 +1718,20 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
      recordRegisterDebugEventUnlocked(regAddr, value);
  }
  
@@ -1403,7 +1451,8 @@ index 9281d5f..8317917 100644
 -                                         << std::endl);
 -        }
 -    });
--
++void GS::vertexKick(bool drawing) { kickInti(drawing); }
+ 
 -    int needed = 0;
 -    switch (m_prim.type)
 -    {
@@ -1431,11 +1480,18 @@ index 9281d5f..8317917 100644
 -    default:
 -        return;
 -    }
--
--    if (m_vtxCount < needed)
--        return;
-+void GS::vertexKick(bool drawing) { kickInti(drawing); }
++void GS::isiGambar(const uint8_t *data, uint32_t sizeBytes)
++{
++    if (m_backend)
++        m_backend->GambarTunda(data, sizeBytes);
++}
  
+-    if (m_vtxCount < needed)
++void GS::terimaPaket(const uint8_t *data, uint32_t sizeBytes)
++{
++    if (!data || sizeBytes < 16u || !m_backend)
+         return;
+-
 -    if (drawing && m_backend)
 -    {
 -        GSPrimitiveBatch batch = buildDrawBatch(needed);
@@ -1469,14 +1525,12 @@ index 9281d5f..8317917 100644
 -        m_vtxCount = 0;
 -        break;
 -    }
-+void GS::isiGambar(const uint8_t *data, uint32_t sizeBytes)
-+{
-+    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
-+    processImageData(data, sizeBytes);
++    if (!m_backend->PaketTunda(data, sizeBytes, [](void *g, const uint8_t *d, uint32_t n) { static_cast<GS *>(g)->processGIFPacket(d, n); }, this))
++        processGIFPacket(data, sizeBytes);
  }
  
  void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
-@@ -1659,6 +1778,9 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
+@@ -1659,6 +1785,9 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
      }
  
      m_backend = std::move(backend);
@@ -2198,7 +2252,7 @@ index 95f0c19..55aa35c 100644
                 (ctrl & 0x8u);
          return stat;
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..32656b8 100644
+index e60e0ba..797dec9 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -577,6 +577,7 @@ PS2Runtime::PS2Runtime()
@@ -2209,9 +2263,12 @@ index e60e0ba..32656b8 100644
      m_guestHeapBase = kGuestHeapDefaultBase;
      m_guestHeapEnd = kGuestHeapDefaultBase;
      m_guestHeapLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
-@@ -752,42 +753,15 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -750,44 +751,17 @@ bool PS2Runtime::syncCoreSubsystems()
+ 
+     m_gs.init(gsVram, static_cast<uint32_t>(PS2_GS_VRAM_SIZE), &m_memory.gs());
      m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
-                                     { m_gs.processGIFPacket(data, size); });
+-                                    { m_gs.processGIFPacket(data, size); });
++                                    { m_gs.terimaPaket(data, size); });
      m_memory.setGifArbiter(&m_gifArbiter);
 +    m_memory.setIsiGambar([this](const uint8_t *data, uint32_t size)
 +                          { m_gs.isiGambar(data, size); });
@@ -2417,10 +2474,11 @@ index e60e0ba..32656b8 100644
  bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
  {
      return m_eeScheduler->checkpointDue(cycles);
-@@ -2440,11 +2437,38 @@ void PS2Runtime::initializeEeKernelState(uint8_t *rdram)
+@@ -2440,11 +2437,39 @@ void PS2Runtime::initializeEeKernelState(uint8_t *rdram)
      }
  }
  
++void kofSebelumMulai(uint8_t *ram);      // tambalan data game sebelum instruksi pertama
 +void PS2Runtime::tampilVsync()
 +{
 +    if (!m_gs.tampilSendiri())
@@ -2456,7 +2514,15 @@ index e60e0ba..32656b8 100644
  void PS2Runtime::run()
  {
      m_stopRequested.store(false, std::memory_order_relaxed);
-@@ -2474,7 +2498,14 @@ void PS2Runtime::run()
+@@ -2461,6 +2486,7 @@ void PS2Runtime::run()
+     m_debugSp.store(static_cast<uint32_t>(_mm_extract_epi32(m_cpuContext.r[29], 0)), std::memory_order_relaxed);
+     m_debugGp.store(static_cast<uint32_t>(_mm_extract_epi32(m_cpuContext.r[28], 0)), std::memory_order_relaxed);
+ 
++    kofSebelumMulai(m_memory.getRDRAM());
+     RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
+ 
+     // A blank image to use as a framebuffer
+@@ -2474,7 +2500,14 @@ void PS2Runtime::run()
      // drawing on the game thread.
      {
          const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
@@ -2472,7 +2538,7 @@ index e60e0ba..32656b8 100644
          {
              auto backend = std::make_unique<GSCpuBackend>();
              backend->SetAsync(true);
-@@ -2486,6 +2517,7 @@ void PS2Runtime::run()
+@@ -2486,6 +2519,7 @@ void PS2Runtime::run()
      std::thread gameThread([&]()
                             {
          ThreadNaming::SetCurrentThreadName("GameThread");
@@ -2480,7 +2546,7 @@ index e60e0ba..32656b8 100644
          try
          {
              m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
-@@ -2541,7 +2573,8 @@ void PS2Runtime::run()
+@@ -2541,7 +2575,8 @@ void PS2Runtime::run()
          });
          uint32_t presentWidth = FB_WIDTH;
          uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
@@ -2490,7 +2556,7 @@ index e60e0ba..32656b8 100644
  
          BeginDrawing();
          ClearBackground(BLACK);
-@@ -2578,6 +2611,7 @@ void PS2Runtime::run()
+@@ -2578,6 +2613,7 @@ void PS2Runtime::run()
      {
          gameThread.join();
      }

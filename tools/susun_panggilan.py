@@ -21,7 +21,11 @@ PG=re.compile(r'\n[ ]+ctx->pc = 0x[0-9A-Fa-f]+u;(?=\n[ ]+goto label_)')
 # pc sebelum percabangan lokal atau operasi VU0 satu baris: tidak ada pembacanya bila bloknya tidak memanggil runtime
 PB=re.compile(r'    ctx->pc = 0x[0-9A-Fa-f]+u;\n(?=(    \{\n        const bool branch_taken(?:[^\n]*\n)+?    \}\n))')
 PV=re.compile(r'    ctx->pc = 0x[0-9A-Fa-f]+u;\n(?=(    \{ __m128[^\n]*\n))')
-n=dict(ds=0,cabang=0,langsung=0,lompat=0,reg=0,lompat_reg=0,pc=0,hilang=0)
+# jal ke fungsi yang sama (rekursi) ditulis ps2_recomp sebagai goto: saat kembali, tumpukan dibongkar sampai penjadwal. Jadikan panggilan.
+REK=re.compile(r'(SET_GPR_U32\(ctx, 31, (0x[0-9A-F]+u)\);\n(?:(?!label_|    goto )[^\n]*\n){0,20}?)    ctx->pc = 0x([0-9A-F]+)u;\n    goto label_[0-9a-f]+;\n    ctx->pc = \2;\n')
+# fungsi yang berakhir tanpa jr: alirannya jatuh ke fungsi berikutnya. Dulu lewat penjadwal; jalankan langsung.
+JATUH=re.compile(r'\n    ctx->pc = 0x([0-9a-fA-F]+)u;\n\}\s*$')
+n=dict(jatuh=0,rekursi=0,ds=0,cabang=0,langsung=0,lompat=0,reg=0,lompat_reg=0,pc=0,hilang=0)
 def call(m):
     f=fn.get(int(m[1],16))
     if not f:n['hilang']+=1;return m[0]
@@ -32,6 +36,14 @@ def jump(m):
     n['lompat']+=1;return f'kofLompat(rdram, ctx, runtime, {f}, 0x{m[1]}u); return;'
 def icall(m):n['reg']+=1;return f'if (!kofPanggilReg(rdram, ctx, runtime, {m[1]}, {m[2]}, {m[3]}))'
 def ijump(m):n['lompat_reg']+=1;return f'kofLompatReg(rdram, ctx, runtime, {m[1]}, {m[2]}); return;'
+def jatuh(m):
+    f=fn.get(int(m[1],16))
+    if not f:return m[0]
+    n['jatuh']+=1;return f'\n    kofLompat(rdram, ctx, runtime, {f}, 0x{m[1]}u);\n}}\n'
+def rek(m):
+    f=fn.get(int(m[3],16))
+    if not f:n['hilang']+=1;return m[0]
+    n['rekursi']+=1;return f'{m[1]}    if (!kofPanggil(rdram, ctx, runtime, {f}, 0x{m[3]}u, {m[2]})) {{\n        return;\n    }}\n'
 def pc(m):
     s=m[2]
     if 'runtime' in s or 'return' in s or 'goto' in s or 'ctx->pc' in s or 'cop0' in s:return m[0]
@@ -48,7 +60,7 @@ baru=set()
 for f in sorted(os.listdir(src)):
     s=open(f'{src}/{f}').read()
     if f.endswith('.cpp') and f!='register_functions.cpp':
-        s=CALL.sub(call,s);s=JUMP.sub(jump,s);s=ICALL.sub(icall,s);s=IJUMP.sub(ijump,s);
+        s=JATUH.sub(jatuh,s);s=REK.sub(rek,s);s=CALL.sub(call,s);s=JUMP.sub(jump,s);s=ICALL.sub(icall,s);s=IJUMP.sub(ijump,s);
         if 'if (ctx->pc == 0x' not in s:s=DS.sub(ds,s);s=PC.sub(pc,s);s=PG.sub('',s);s=PL.sub('',s);s=PB.sub(pb,s);s=PV.sub(pb,s)
         s=s.replace('runtime->eeCheckpointDue()','kofCek(runtime, 32)')
         # memori game tidak pernah tumpang tindih dengan register: biarkan compiler menahan register
