@@ -21,6 +21,8 @@ yang belum ada memakai shader serbaguna (hasil gambar sama, hanya lebih berat) d
 ## Hal yang perlu diingat
 - Resolusi internal tetap 2x dari gsvk; `ukuran` hanya ukuran gambar layar (dok 1920x1080, genggam 1280x720). Clock tidak disentuh.
 - `dkCmdBufBindBlendStates` 0.5.0 salah mengisi faktor alfa tujuan, jadi registernya ditulis langsung.
+- Image devkitA64 membawa deko3d **0.5.0**; periksa dengan versi itu, bukan sumber terbaru. 0.5.0 belum punya `YAxisPointsDown`, jadi
+  skala Y viewport ditulis langsung.
 - Gambar setinggi sampai 8 baris diberi ubin satu gob; pilihan bawaan deko3d tidak cocok dengan yang dibaca GPU.
 - uam resmi punya dua cacat jadwal instruksi yang menimbulkan bintik berkedip 4x8 piksel; workflow memakai uam yang sudah
   diperbaiki dari mgr-nx-deko (`app/thirdparty/uam/PATCHES.md`, butir 7 dan 8).

@@ -62,7 +62,7 @@ struct MemBlock { uint32_t n, tanda; BufVk b; DkGpuAddr a; std::map<uint32_t, st
 struct CmdBuf {
     DkCmdBufMaker m; VkCommandBuffer c; bool rekam = false, mem = false, pass = false; VkDescriptorPool kd; BufVk u; uint32_t nu = 0;
     Nyata *rc = nullptr, *rz = nullptr; DkScissor sc{}; DkViewport vp{}; const DkShader *s[2]{}; DkRasterizerState rs{}; DkColorState cs{}; uint32_t mask = 15, campur[6]{}; DkDepthStencilState ds{}; std::vector<DkVtxAttribState> at; DkVtxBufferState vb{};
-    DkGpuAddr vtx = 0, idx = 0, desG = 0, desS = 0, uboA = 0; uint32_t nG = 0, nS = 0; DkResHandle h[2]{}; float bc[4]{};
+    DkGpuAddr vtx = 0, idx = 0, desG = 0, desS = 0, uboA = 0; uint32_t nG = 0, nS = 0; DkResHandle h[2]{}; float bc[4]{}, skalaY = 0;
     std::vector<std::function<void()>> jejak;            // pemeriksaan barrier dijalankan menurut urutan kirim, bukan urutan rekam
 };
 struct Queue {}; struct Swapchain { std::vector<const DkImage *> g; uint32_t ke = 0; BufVk b; VkCommandBuffer c; };
@@ -110,7 +110,7 @@ const VkImageSubresourceLayers lw{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
 extern "C" {
 DkDevice dkDeviceCreate(DkDeviceMaker const *m)
 {
-    PERLU(m->flags == (DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginUpperLeft | DkDeviceFlags_YAxisPointsDown));      // satu-satunya susunan yang sama dengan Vulkan
+    PERLU(m->flags == (DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginUpperLeft));
     void *l = dlopen("libvulkan.so.1", RTLD_NOW); PERLU(l); auto gipa = (PFN_vkGetInstanceProcAddr)dlsym(l, "vkGetInstanceProcAddr"); auto ci = (PFN_vkCreateInstance)gipa(nullptr, "vkCreateInstance");
     VkInstance ins; VkApplicationInfo ap{VK_STRUCTURE_TYPE_APPLICATION_INFO}; ap.apiVersion = VK_API_VERSION_1_1; const char *lap = "VK_LAYER_KHRONOS_validation"; VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; ic.pApplicationInfo = &ap; if (std::getenv("KOF_VALIDASI")) { ic.enabledLayerCount = 1; ic.ppEnabledLayerNames = &lap; } OK(ci(&ic, nullptr, &ins));
 #define X(n) n = (PFN_##n)gipa(ins, #n); PERLU(n);
@@ -165,13 +165,15 @@ void dkCmdBufBindMultisampleState(DkCmdBuf, DkMultisampleState const *) {}
 void dkCmdBufBindColorState(DkCmdBuf c, DkColorState const *s) { c->cs = *s; }
 void dkCmdBufBindColorWriteState(DkCmdBuf c, DkColorWriteState const *s) { c->mask = s->masks; }
 void dkCmdBufBindDepthStencilState(DkCmdBuf c, DkDepthStencilState const *s) { c->ds = *s; }
-void dkCmdBufReplayCmds(DkCmdBuf c, const uint32_t *w, uint32_t n) { PERLU(n == 7 && w[0] == (1u << 29 | 6u << 16 | 0x781u)); std::memcpy(c->campur, w + 1, 24); }
+void dkCmdBufReplayCmds(DkCmdBuf c, const uint32_t *w, uint32_t n) {
+    if (n == 2 && w[0] == (1u << 29 | 1u << 16 | 0x281u)) { std::memcpy(&c->skalaY, w + 1, 4); return; }
+    PERLU(n == 7 && w[0] == (1u << 29 | 6u << 16 | 0x781u)); std::memcpy(c->campur, w + 1, 24); }
 void dkCmdBufBindVtxAttribState(DkCmdBuf c, DkVtxAttribState const *a, uint32_t n) { c->at.assign(a, a + n); }
 void dkCmdBufBindVtxBufferState(DkCmdBuf c, DkVtxBufferState const *b, uint32_t n) { PERLU(n == 1); c->vb = *b; }
 void dkCmdBufBindVtxBuffers(DkCmdBuf c, uint32_t i, DkBufExtents const *b, uint32_t n) { PERLU(!i && n == 1); c->vtx = b->addr; }
 void dkCmdBufBindIdxBuffer(DkCmdBuf c, DkIdxFormat f, DkGpuAddr a) { PERLU(f == DkIdxFormat_Uint16); c->idx = a; }
 void dkCmdBufBindShaders(DkCmdBuf c, uint32_t m, DkShader const *const *s, uint32_t n) { PERLU(m == DkStageFlag_GraphicsMask && n == 2); c->s[0] = s[0]; c->s[1] = s[1]; }
-void dkCmdBufSetViewports(DkCmdBuf c, uint32_t, DkViewport const *v, uint32_t) { c->vp = *v; }
+void dkCmdBufSetViewports(DkCmdBuf c, uint32_t, DkViewport const *v, uint32_t) { c->vp = *v; c->skalaY = -0.5f * v->height; }      // perilaku 0.5.0: +Y klip ke atas
 void dkCmdBufSetScissors(DkCmdBuf c, uint32_t, DkScissor const *s, uint32_t) { c->sc = *s; }
 void dkCmdBufSetBlendConst(DkCmdBuf c, float r, float g, float b, float a) { const float x[4] = {r, g, b, a}; std::memcpy(c->bc, x, 16); }
 void dkCmdBufBindRenderTargets(DkCmdBuf c, DkImageView const *const *v, uint32_t n, DkImageView const *z)
@@ -196,7 +198,7 @@ void dkCmdBufDrawIndexed(DkCmdBuf c, DkPrimitive p, uint32_t n, uint32_t k, uint
     }
     VkWriteDescriptorSet w[2]{}; w[0].sType = w[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[0].dstSet = s[0]; w[0].descriptorCount = 1; w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; w[0].pBufferInfo = &bi; w[1].dstSet = s[1]; w[1].descriptorCount = 2; w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[1].pImageInfo = im; vkUpdateDescriptorSets(dev, 2, w, 0, nullptr);
     vkCmdBindPipeline(v, VK_PIPELINE_BIND_POINT_GRAPHICS, pipaVk(c)); vkCmdBindDescriptorSets(v, VK_PIPELINE_BIND_POINT_GRAPHICS, tp, 0, 2, s, 1, &geser);
-    const VkViewport vp{c->vp.x, c->vp.y, c->vp.width, c->vp.height, c->vp.near, c->vp.far}; const VkRect2D sc{{int32_t(c->sc.x), int32_t(c->sc.y)}, {c->sc.width, c->sc.height}}; vkCmdSetViewport(v, 0, 1, &vp); vkCmdSetScissor(v, 0, 1, &sc); vkCmdSetBlendConstants(v, c->bc);
+    const VkViewport vp{c->vp.x, c->vp.y + 0.5f * c->vp.height - c->skalaY, c->vp.width, 2 * c->skalaY, c->vp.near, c->vp.far}; const VkRect2D sc{{int32_t(c->sc.x), int32_t(c->sc.y)}, {c->sc.width, c->sc.height}}; vkCmdSetViewport(v, 0, 1, &vp); vkCmdSetScissor(v, 0, 1, &sc); vkCmdSetBlendConstants(v, c->bc);
     auto [bv, ov] = cariA(c->vtx); auto [bx, ox] = cariA(c->idx); vkCmdBindVertexBuffers(v, 0, 1, &bv->b.b, &ov); vkCmdBindIndexBuffer(v, bx->b.b, ox, VK_INDEX_TYPE_UINT16); vkCmdDrawIndexed(v, n, k, a, t, i);
 }
 void dkCmdBufCopyBufferToImage(DkCmdBuf c, DkCopyBuf const *s, DkImageView const *d, DkImageRect const *r, uint32_t f)

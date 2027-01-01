@@ -337,7 +337,13 @@ void cmdSet(VkCommandBuffer v, VkPipelineBindPoint, VkPipelineLayout, uint32_t, 
 void cmdDorong(VkCommandBuffer v, VkPipelineLayout, VkShaderStageFlags, uint32_t a, uint32_t n, const void *d) { dkCmdBufPushConstants(C(v).cb, g_ubo.gpu, UBO, a, n, d); }
 void cmdTitik(VkCommandBuffer v, uint32_t i, uint32_t, const VkBuffer *b, const VkDeviceSize *a) { const Buf &q = *reinterpret_cast<Buf *>(*b); dkCmdBufBindVtxBuffer(C(v).cb, i, q.gpu + *a, uint32_t(q.n - *a)); }
 void cmdIndeks(VkCommandBuffer v, VkBuffer b, VkDeviceSize a, VkIndexType) { dkCmdBufBindIdxBuffer(C(v).cb, DkIdxFormat_Uint16, reinterpret_cast<Buf *>(b)->gpu + a); }
-void cmdPandang(VkCommandBuffer v, uint32_t, uint32_t, const VkViewport *p) { const DkViewport d{p->x, p->y, p->width, p->height, p->minDepth, p->maxDepth}; dkCmdBufSetViewports(C(v).cb, 0, &d, 1); }
+void cmdPandang(VkCommandBuffer v, uint32_t, uint32_t, const VkViewport *p)
+{
+    const DkViewport d{p->x, p->y, p->width, p->height, p->minDepth, p->maxDepth}; dkCmdBufSetViewports(C(v).cb, 0, &d, 1);
+    // deko3d 0.5.0 (rilis di image devkitA64) selalu menganggap +Y klip ke atas; opsi YAxisPointsDown baru ada sesudahnya.
+    // gsvk memakai ruang klip Vulkan (+Y ke bawah): skala Y viewport 0 (register 0x281) ditulis ulang menjadi positif.
+    const float s = 0.5f * p->height; uint32_t k[2] = {1u << 29 | 1u << 16 | 0x281u}; std::memcpy(&k[1], &s, 4); dkCmdBufReplayCmds(C(v).cb, k, 2);
+}
 void cmdGunting(VkCommandBuffer v, uint32_t, uint32_t, const VkRect2D *r) { C(v).potong({uint32_t(r->offset.x), uint32_t(r->offset.y), r->extent.width, r->extent.height}); }
 void cmdTetapan(VkCommandBuffer v, const float *f) { dkCmdBufSetBlendConst(C(v).cb, f[0], f[1], f[2], f[3]); }
 void cmdGambar(VkCommandBuffer v, uint32_t n, uint32_t k, uint32_t a, int32_t t, uint32_t i) { dkCmdBufDrawIndexed(C(v).cb, DkPrimitive_Triangles, n, k, a, t, i); }
@@ -466,7 +472,7 @@ uint32_t gsdk_fps() { return g_fps; }
 bool gsdk_mulai(const GsdkAtur &k, GsvkAlat &a, GsvkLayar *&l)
 {
     g_atur = k; DkDeviceMaker d; dkDeviceMakerDefaults(&d); d.cbDebug = salahDk;
-    d.flags = DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginUpperLeft | DkDeviceFlags_YAxisPointsDown;      // ruang klip Vulkan
+    d.flags = DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginUpperLeft;      // arah Y diurus cmdPandang
     g_dk = dkDeviceCreate(&d); if (!g_dk) { catat("[deko3d] alat gagal dibuat"); return false; }
     DkQueueMaker q; dkQueueMakerDefaults(&q, g_dk); q.flags = DkQueueFlags_Graphics | DkQueueFlags_DisableZcull; q.commandMemorySize = 1u << 20; q.flushThreshold = 128u << 10; q.perWarpScratchMemorySize = 0x1000;
     g_q = dkQueueCreate(&q); if (!g_q) { catat("[deko3d] antrean gagal dibuat"); return false; }
