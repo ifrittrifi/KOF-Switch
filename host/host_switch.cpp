@@ -3,7 +3,7 @@
 #include "raylib.h"
 #include "analog.h"
 #include "gsvk.h"
-#include "kof_asli.h"
+#include "ukur_kof.h"
 #include "profil_kof.h"
 #include "kof_cheat.h"
 #include "ps2_runtime.h"
@@ -48,10 +48,37 @@ void utasMulai(const char *nama)
     const Handle h = threadGetCurHandle();
     const Result r = svcSetThreadCoreMask(h, inti, 7);
     // "salin" dan "iop" berbagi inti 0 dengan GS dan kerjanya singkat-singkat, tetapi ditunggu grafis/game: selalu didahulukan.
+    if (!std::strcmp(nama, "perekam")) svcSetThreadPriority(h, 0x3B);            // hanya memakai waktu yang tersisa
     if (!std::strcmp(nama, "salin") || !std::strcmp(nama, "iop")) { s32 p = 0x2C; if (R_SUCCEEDED(svcGetThreadPriority(&p, h))) svcSetThreadPriority(h, u32(p - 1)); }
     const int n = g_nUtas.fetch_add(1);
-    if (n < 8) g_utas[n] = {nama, h, 0};
+    if (n < 8) { g_utas[n] = {nama, h, 0}; perekam::namaUtas(n, nama); }
     std::printf("[utas] %s inti %d (%x)\n", nama, inti, r);
+}
+// ---- alat ukur otomatis (perekam.h): /switch/KOF-Switch/KOF-Switch-laporan-N.zip ----
+std::atomic<u64> g_tombol{0};
+UkurKof g_ukur;
+GsvkUkur *ukur()
+{
+    if (!kofOpsi().rekam) return nullptr;
+    g_ukur.utas = [](double *ms) {
+        for (int i = 0; i < std::min(8, g_nUtas.load()); ++i) { u64 t = 0; svcGetInfo(&t, InfoType_ThreadTickCount, g_utas[i].h, ~0ull); ms[i] = double(t) * 1e3 / double(armGetSystemTickFreq()); }
+    };
+    g_ukur.tombol = [] { return unsigned(g_tombol.load(std::memory_order_relaxed)); };
+#ifdef KOF_DEKO3D
+    g_ukur.detikGpu = gsdk_detikGpu;
+#endif
+    return &g_ukur;
+}
+std::vector<uint8_t> petaKode()                         // map.gz build ini ikut di dalam NRO (romfs)
+{
+    std::vector<uint8_t> v; const Result r = romfsInit();
+    if (FILE *f = R_SUCCEEDED(r) ? std::fopen("romfs:/peta.gz", "rb") : nullptr) { uint8_t d[16384]; while (size_t n = std::fread(d, 1, sizeof d, f)) v.insert(v.end(), d, d + n); std::fclose(f); }
+    std::printf("[perekam] peta kode %zu byte (%x)\n", v.size(), r); return v;
+}
+void mulaiRekam()
+{
+    perekam::Atur a; a.awalan = "/switch/KOF-Switch/KOF-Switch-laporan"; a.log = "/switch/KOF-Switch/KOF-Switch.log"; a.versi = "KOF-Switch " KOF_VERSI;
+    a.layar = kofOpsi().rekamLayar; a.utas = utasMulai; a.peta = petaKode; perekam::mulai(a);
 }
 void laporUtas()
 {
@@ -83,7 +110,7 @@ std::unique_ptr<GSRasterBackend> buat()
     GsvkAlat a; GsvkLayar *l = nullptr;
     if (!gsdk_mulai(k, a, l)) { std::printf("[layar] deko3d gagal\n"); std::fflush(stdout); return nullptr; }
     GsvkAturan r; r.skala = 2; r.layar = l; r.profil = kofProfil(); r.utas = utasMulai; r.jalurKlip = [](bool b) { g_asliBoleh.store(b, std::memory_order_relaxed); };      // folder kosong: cache Vulkan tidak disentuh
-    return gsvk_buat(a, r);
+    r.ukur = ukur(); return gsvk_buat(a, r);
 }
 #else
 // ---- layar: gambar akhir gsvk disalin ke swapchain MesaBO2 (FIFO) ----
@@ -107,7 +134,7 @@ std::unique_ptr<GSRasterBackend> buat()
     g_vkOk = true; std::printf("[layar] %s %ux%u\n", g_vk.gpu_name, g_vk.extent.width, g_vk.extent.height); std::fflush(stdout);
     GsvkAlat a{g_vk.instance, g_vk.physical_device, g_vk.device, g_vk.queue, g_vk.queue_family, g_vk.gipa, g_vk.gdpa};
     GsvkAturan r; r.skala = 2; r.layar = &g_layar; r.profil = kofProfil(); r.utas = utasMulai; r.jalurKlip = [](bool b) { g_asliBoleh.store(b, std::memory_order_relaxed); }; r.folder = "/switch/KOF-Switch";
-    return gsvk_buat(a, r);
+    r.ukur = ukur(); return gsvk_buat(a, r);
 }
 #endif
 
@@ -161,10 +188,10 @@ int main(int, char **)
         static PS2Runtime rt;
         if (!rt.initialize("KOF-Switch")) std::printf("[mulai] runtime gagal\n");
         else if (!rt.loadELF(elf)) std::printf("[mulai] ELF gagal dimuat\n");
-        else { g_ramTamu = reinterpret_cast<u64>(rt.memory().getRDRAM()); if (kofOpsi().rekam) perekam::mulai(); rt.run(); hasil = 0; perekam::selesai(); }
+        else { g_ramTamu = reinterpret_cast<u64>(rt.memory().getRDRAM()); if (kofOpsi().rekam) { mulaiRekam(); cuplik::mulai(); } rt.run(); hasil = 0; }
     } catch (const std::exception &e) { std::printf("[mulai] exception: %s\n", e.what()); }
     catch (...) { std::printf("[mulai] exception tak dikenal\n"); }
-    perekam::selesai(); std::fflush(stdout); fsdevCommitDevice("sdmc");
+    cuplik::selesai(); perekam::selesai(); std::fflush(stdout); fsdevCommitDevice("sdmc");
     std::_Exit(hasil);
 }
 
@@ -213,6 +240,7 @@ void BeginDrawing()
     const unsigned arah = arah8(st.x / float(JOYSTICK_MAX), st.y / float(JOYSTICK_MAX), aktif);
     const bool silang = padGetButtons(&g_pad) & (HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right);
     g_arah.store(silang ? 0u : arah, std::memory_order_relaxed);         // tombol arah menang atas analog
+    g_tombol.store(padGetButtons(&g_pad), std::memory_order_relaxed);
     const u64 k = padGetButtons(&g_pad), both = HidNpadButton_Plus | HidNpadButton_Minus;
     if ((k & both) != both) g_hold = 0;
     else if (!g_hold) g_hold = armGetSystemTick();

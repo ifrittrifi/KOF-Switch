@@ -110,6 +110,19 @@ static void mulaiSlot()
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     for (auto c : s.cmd) VK_OK(vkBeginCommandBuffer_(c, &bi));
 }
+Kepingan bufferTetap(VkDeviceSize n)
+{
+    Besar b{}; b.n = n;
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = b.n;
+    bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VK_OK(vkCreateBuffer_(A.alat, &bi, nullptr, &b.buf));
+    VkMemoryRequirements r; vkGetBufferMemoryRequirements_(A.alat, b.buf, &r);
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, r.size,
+        jenis(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
+    VkDeviceMemory m; VK_OK(vkAllocateMemory_(A.alat, &ai, nullptr, &m)); VK_OK(vkBindBufferMemory_(A.alat, b.buf, m, 0));
+    VK_OK(vkMapMemory_(A.alat, m, 0, VK_WHOLE_SIZE, 0, (void **)&b.p));
+    return {b.buf, b.p, 0};
+}
 Kepingan ambil(VkDeviceSize n, VkDeviceSize rata)
 {
     Slot &s = slots[kini];
@@ -117,16 +130,8 @@ Kepingan ambil(VkDeviceSize n, VkDeviceSize rata)
         const VkDeviceSize a = (s.isi + rata - 1) / rata * rata;
         if (s.ke < s.besar.size() && a + n <= s.besar[s.ke].n) { s.isi = a + n; return {s.besar[s.ke].buf, s.besar[s.ke].p + a, a}; }
         if (s.ke + 1 < s.besar.size()) { ++s.ke; s.isi = 0; continue; }
-        Besar b{}; b.n = std::max<VkDeviceSize>(4u << 20, n);
-        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = b.n;
-        bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        VK_OK(vkCreateBuffer_(A.alat, &bi, nullptr, &b.buf));
-        VkMemoryRequirements r; vkGetBufferMemoryRequirements_(A.alat, b.buf, &r);
-        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, r.size,
-            jenis(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
-        VkDeviceMemory m; VK_OK(vkAllocateMemory_(A.alat, &ai, nullptr, &m)); VK_OK(vkBindBufferMemory_(A.alat, b.buf, m, 0));
-        VK_OK(vkMapMemory_(A.alat, m, 0, VK_WHOLE_SIZE, 0, (void **)&b.p));
-        s.besar.push_back(b); s.ke = s.besar.size() - 1; s.isi = 0;
+        const Kepingan k = bufferTetap(std::max<VkDeviceSize>(4u << 20, n));
+        s.besar.push_back({k.buf, k.p, std::max<VkDeviceSize>(4u << 20, n)}); s.ke = s.besar.size() - 1; s.isi = 0;
     }
 }
 VkCommandBuffer cmdUtama() { return slots[kini].cmd[1]; }

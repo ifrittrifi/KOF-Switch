@@ -40,8 +40,10 @@ const char kBawaan[] =
     "fps = true\n"
     "; layar lebar 16:9 di semua layar (model, tulisan, dan ikon tidak ditarik)\n"
     "widescreen = true\n"
-    "; perekam kinerja otomatis: KOF-Switch.profil\n"
-    "rekam = true\n";
+    "; alat ukur otomatis: KOF-Switch-laporan-1.zip dst.\n"
+    "rekam = true\n"
+    "; video dan potret ikut direkam ke dalam zip itu\n"
+    "rekam_layar = true\n";
 
 Atur baca()
 {
@@ -72,6 +74,7 @@ Atur baca()
         else if (n == "fps") a.fps = nyala;
         else if (n == "widescreen") a.lebar = nyala;
         else if (n == "rekam") a.rekam = nyala;
+        else if (n == "rekam_layar") a.rekamLayar = nyala;
         else if (n == "l3_chae_selalu_serang") a.chae = nyala;
     }
     if (f) std::fclose(f);

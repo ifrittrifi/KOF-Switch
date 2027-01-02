@@ -5,6 +5,7 @@
 // Bit: urutan standar PS2: 0001 select 0002 L3 0004 R3 0008 start 0010 atas 0020 kanan 0040 bawah 0080 kiri
 //      0100 L2 0200 R2 0400 L1 0800 R1 1000 segitiga 2000 bulat 4000 silang 8000 kotak
 #include "raylib.h"
+#include "perekam.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -85,7 +86,7 @@ void InitWindow(int w, int h, const char *title)
     kofPasangCekSp();
     kofProfilMulai();
 }
-void CloseWindow() { g_ready = false; kofProfilSelesai(); }
+void CloseWindow() { g_ready = false; kofProfilSelesai(); perekam::selesai(); }
 bool IsWindowReady() { return g_ready; }
 bool WindowShouldClose() { return g_limit > 0 && now() >= g_limit; }
 int GetScreenWidth() { return g_w; }

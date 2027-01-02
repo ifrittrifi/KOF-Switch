@@ -1020,6 +1020,25 @@ private:
         GSDrawState s{}; s.context = c; s.context.test = 0x30000; s.context.zbuf.zmask = true; s.prim.type = GS_PRIM_SPRITE; const GSDrawState lama = m_st; m_st = s; m_siapkan = true; GSVertex v[2]; const float ox = c.xyoffset.ofx / 16.0f, oy = c.xyoffset.ofy / 16.0f;
         v[0].x = c.scissor.x0 + ox; v[0].y = c.scissor.y0 + oy; v[1].x = c.scissor.x1 + 1 + ox; v[1].y = c.scissor.y1 + 1 + oy; v[1].r = w; v[1].g = w >> 8; v[1].b = w >> 16; v[1].a = w >> 24; prim(v, 2, GS_PRIM_SPRITE, false); m_st = lama; m_siapkan = true;
     }
+    // Gambar untuk alat ukur: frame diperkecil GPU, disalin ke memori CPU, lalu diserahkan setelah GPU pasti selesai.
+    struct Tampung { Gambar g; Kepingan k{}; int w = 0, h = 0, jenis = 0; uint64_t vsync = 0, sejak = 0; std::atomic<int> pakai{0}; } m_tampung[4];
+    void potret(Target &t, int ox, int oy, int w, int h, uint64_t vsync)
+    {
+        for (Tampung &p : m_tampung) if (p.pakai.load(std::memory_order_acquire) == 1 && detak - p.sejak >= SLOT) { p.pakai = 2; m_r.ukur->gambar(p.jenis, p.vsync, p.k.p, p.w, p.h, &p.pakai); }
+        int lw = 0, lh = 0; const int jenis = m_r.ukur->minta(vsync, lw, lh); if (!jenis || w < 1 || h < 1) return;
+        Tampung *p = nullptr;                            // tiga untuk jenis 1 (beruntun), satu untuk jenis lain; dibuat saat pertama diperlukan
+        for (Tampung &x : m_tampung) if ((&x == &m_tampung[3]) == (jenis != 1) && x.pakai.load(std::memory_order_acquire) == 0 && (!x.g || (x.w == lw && x.h == lh))) { p = &x; if (x.g) break; }
+        if (!p) { m_r.ukur->dilewati(); return; }
+        const VkCommandBuffer c = cmdUtama();
+        if (!p->g) { p->w = lw; p->h = lh; p->g = gambarBaru(lw, lh, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT); p->k = bufferTetap(VkDeviceSize(lw) * lh * 4); }
+        tataLetak(c, p->g, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL); tataLetak(c, t.g, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkImageBlit bl{}; bl.srcSubresource = bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; bl.srcOffsets[0] = {ox * S, oy * S, 0}; bl.srcOffsets[1] = {(ox + w) * S, (oy + h) * S, 1}; bl.dstOffsets[1] = {lw, lh, 1};
+        vkCmdBlitImage_(c, t.g.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, p->g.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+        tataLetak(c, t.g, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); tataLetak(c, p->g, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkBufferImageCopy r{}; r.bufferOffset = p->k.awal; r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; r.imageExtent = {uint32_t(lw), uint32_t(lh), 1};
+        vkCmdCopyImageToBuffer_(c, p->g.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, p->k.buf, 1, &r);
+        p->jenis = jenis; p->vsync = vsync; p->sejak = detak; p->pakai = 1;
+    }
     void tampil(const GSPresentationRequest &q, bool lewat)
     {
         ++H.frame; m_lebar = m_r.profil && m_r.profil->lebar(q.vsyncTick);
@@ -1032,8 +1051,10 @@ private:
             w = std::min(int((ds >> 32 & 0xFFF) + 1) / int((ds >> 23 & 15) + 1), int(fbw * 64)); h = int(ds >> 44 & 0x7FF) + 1; ox = df >> 32 & 0x7FF; oy = df >> 43 & 0x7FF; if (w < 64 || h < 64) { w = 640; h = 448; }
             t = &target(false, df & 511, fbw, df >> 15 & 31, std::min(oy + h, 1024)); segarkan(*t, oy + h); if (sekali("tampil")) catat("[gsvk] layar pertama: fbp %x %dx%d geser %d,%d smode2 %llx", t->fbp, w, h, ox, oy, (unsigned long long)q.smode2);
         }
-        akhiriPass(); kirim(false); m_vb = {}; m_ib = {};
-        VkCommandBuffer c; VkImage im; VkExtent2D e;
+        akhiriPass();
+        if (m_r.ukur) { m_r.ukur->frame(q.vsyncTick, H); if (t) potret(*t, ox, oy, std::min(w, t->w - ox), std::min(h, t->h - oy), q.vsyncTick); }
+        kirim(false); m_vb = {}; m_ib = {};
+        VkCommandBuffer c; VkImage im; VkExtent2D e; const auto w0 = std::chrono::steady_clock::now();
         if (m_r.layar && m_r.layar->mulai(c, im, e, q.vsyncTick)) {
             const VkClearColorValue hitam{}; const VkImageSubresourceRange rg{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}; vkCmdClearColorImage_(c, im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &hitam, 1, &rg);
             if (t) {
@@ -1045,6 +1066,7 @@ private:
             }
             m_r.layar->selesai();
         }
+        H.detikLayar += std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count();
         if (H.frame % 600 == 0) { simpanPipa(); laporan(); }
         if (H.frame % 120 == 0) buangTekstur();
     }

@@ -1,6 +1,7 @@
 // gsvk: perender GS (PS2) -> Vulkan, umum untuk game PS2 hasil PS2Recomp. Lihat gsvk/README.md.
 // Tidak ada pengetahuan tentang game tertentu di folder ini; jalan pintas per game masuk lewat GsvkProfil.
 #pragma once
+#include <atomic>
 #include <utility>
 #ifndef VK_NO_PROTOTYPES
 #define VK_NO_PROTOTYPES
@@ -38,17 +39,28 @@ struct GsvkProfil {
     struct Bidang { float x0, y0, x1, y1, z; bool depan, tekstur, dariLayar, sprite; };    // z mentah GS; depan: di bidang Z terdepan (2D)
     virtual const Potong *susun(const Bidang &, int &n) { n = 0; return nullptr; }
 };
+struct GsvkHitung { uint64_t frame, prim, gambar, pass, unggahTekstur, bacaBalik, pipa; double detikGs, detikTunggu, detikLayar; };
+// Alat ukur dari luar; semua dipanggil di thread GS dan tidak boleh lama. Gambarnya diambil lewat GPU dan baru diserahkan
+// beberapa frame kemudian, jadi perender tidak pernah menunggu.
+struct GsvkUkur {
+    virtual ~GsvkUkur() = default;
+    virtual void frame(uint64_t vsync, const GsvkHitung &) = 0;            // tiap frame; hitungan sejak awal
+    virtual int minta(uint64_t vsync, int &w, int &h) = 0;                 // jenis gambar yang diperlukan (0 = tidak ada) dan ukurannya
+    // Piksel RGBA tetap sah sampai *pakai ditulis 0 (boleh dari thread lain).
+    virtual void gambar(int jenis, uint64_t vsync, const uint8_t *piksel, int w, int h, std::atomic<int> *pakai) = 0;
+    virtual void dilewati() {}                                             // semua penampung masih dipakai
+};
 struct GsvkAturan {
     int skala = 2;                         // kelipatan resolusi; tidak pernah diturunkan sendiri
     const char *folder = nullptr;          // tempat cache pipeline; null = tidak disimpan
     GsvkLayar *layar = nullptr;
     GsvkProfil *profil = nullptr;
+    GsvkUkur *ukur = nullptr;
     void (*log)(const char *) = nullptr;
     void (*utas)(const char *nama) = nullptr;            // dipanggil di awal thread GS (atur inti prosesor, dsb.)
     void (*jalurKlip)(bool boleh) = nullptr;             // tiap frame: boleh tidaknya segitiga dikirim lewat SegitigaKlip
     bool (*lewati)(uint64_t vsync) = nullptr;            // simulasi: true = jangan menggambar (mempercepat menuju adegan tertentu)
 };
-struct GsvkHitung { uint64_t frame, prim, gambar, pass, unggahTekstur, bacaBalik, pipa; double detikGs, detikTunggu; };
 
 std::unique_ptr<GSRasterBackend> gsvk_buat(const GsvkAlat &, const GsvkAturan &);
 GsvkHitung gsvk_hitung();

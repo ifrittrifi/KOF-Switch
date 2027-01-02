@@ -47,6 +47,7 @@ void tataLetak(VkCommandBuffer, const Gambar &, VkImageLayout dari, VkImageLayou
 // Memori yang terlihat CPU, dibagi per slot; potongan besar bertambah bila perlu dan dipakai ulang tiap putaran.
 struct Kepingan { VkBuffer buf; uint8_t *p; VkDeviceSize awal; };
 Kepingan ambil(VkDeviceSize n, VkDeviceSize rata = 16);
+Kepingan bufferTetap(VkDeviceSize n);      // milik pemanggil selamanya, tidak ikut putaran slot
 
 bool alatSiap(const GsvkAlat &, void (*log)(const char *));
 VkCommandBuffer cmdUtama();                // gambar

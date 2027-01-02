@@ -150,6 +150,7 @@ DkCmdBuf dkCmdBufCreate(DkCmdBufMaker const *m)
 void dkCmdBufAddMemory(DkCmdBuf c, DkMemBlock m, uint32_t a, uint32_t n) { PERLU(a + n <= m->n); c->mem = true; }
 void dkCmdBufClear(DkCmdBuf c) { PERLU(!c->rekam); auto simpan = *c; *c = CmdBuf{}; c->m = simpan.m; c->c = simpan.c; c->kd = simpan.kd; c->u = simpan.u; }
 DkCmdList dkCmdBufFinishList(DkCmdBuf c) { akhirPass(c); OK(vkEndCommandBuffer(c->c)); c->rekam = false; return DkCmdList(c); }
+void dkCmdBufReportCounter(DkCmdBuf, DkCounter, DkGpuAddr a) { PERLU(!(a & 15)); }        // waktu GPU tidak ditiru
 void dkCmdBufBarrier(DkCmdBuf c, DkBarrier m, uint32_t b)
 {
     akhirPass(c); if (m >= DkBarrier_Fragments) sepagar(c->c);

@@ -59,7 +59,7 @@ struct Pipa {
     DkColorState warna; DkColorWriteState tulis; uint32_t campur[7]; DkDepthStencilState dalam; uint32_t langkah;
 };
 
-Mem g_ubo, g_desG, g_desS; std::vector<uint32_t> g_kosong; uint32_t g_nSampel = 0;
+Mem g_ubo, g_desG, g_desS, g_wkt; uint32_t g_nWkt = 0; double g_detikGpu = 0; std::vector<uint32_t> g_kosong; uint32_t g_nSampel = 0;
 std::unordered_map<uint32_t, Shader> g_shader;
 
 // ---- perekam perintah ----
@@ -74,14 +74,21 @@ struct Cmd {
         if (ke == mem.size()) mem.push_back(memori(n, DUA));
         dkCmdBufAddMemory(cb, mem[ke].b, 0, mem[ke].n); ++ke;
     }
+    // waktu GPU: cap waktu di awal dan akhir tiap daftar, dibaca saat Cmd dipakai lagi (pemakainya sudah menunggu GPU selesai)
+    uint32_t wkt = 0; bool adaWkt = false;
     void buat()
     {
-        DkCmdBufMaker m; dkCmdBufMakerDefaults(&m, g_dk); m.userData = this;
+        wkt = g_nWkt++ % 32 * 32; DkCmdBufMaker m; dkCmdBufMakerDefaults(&m, g_dk); m.userData = this;
         m.cbAddMem = [](void *u, DkCmdBuf, size_t n) { static_cast<Cmd *>(u)->tambah(n); }; cb = dkCmdBufCreate(&m);
     }
     void mulai()
     {
+        if (adaWkt) {
+            uint64_t a, b; std::memcpy(&a, g_wkt.cpu + wkt + 8, 8); std::memcpy(&b, g_wkt.cpu + wkt + 24, 8);
+            if (b > a && dkTimestampToNs(b - a) < 1000000000ull) g_detikGpu += double(dkTimestampToNs(b - a)) * 1e-9;
+        }
         dkCmdBufClear(cb); ke = 0; tambah(0);            // clear() saja kembali ke kepingan terakhir, bukan yang pertama
+        dkCmdBufReportCounter(cb, DkCounter_Timestamp, g_wkt.gpu + wkt);
         tunda = -1; batal = 0; pipa = nullptr; adaGunting = false; daftar = 0;
         dkCmdBufBindImageDescriptorSet(cb, g_desG.gpu, N_GAMBAR); dkCmdBufBindSamplerDescriptorSet(cb, g_desS.gpu, N_SAMPEL);
         for (DkStage s : {DkStage_Vertex, DkStage_Fragment}) dkCmdBufBindUniformBuffer(cb, s, 0, g_ubo.gpu, UBO);
@@ -90,7 +97,7 @@ struct Cmd {
         // Gambar lama di ingatan GPU bisa berasal dari memori yang kini dipakai gambar lain.
         pagar(DkBarrier_None, DkInvalidateFlags_Image | DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors);
     }
-    void selesai() { siram(); daftar = dkCmdBufFinishList(cb); }
+    void selesai() { siram(); dkCmdBufReportCounter(cb, DkCounter_Timestamp, g_wkt.gpu + wkt + 16); adaWkt = true; daftar = dkCmdBufFinishList(cb); }
     void pagar(DkBarrier m, uint32_t b) { tunda = std::max(tunda, int(m)); batal |= b; }
     void siram() { if (tunda < 0) return; dkCmdBufBarrier(cb, DkBarrier(tunda), batal); tunda = -1; batal = 0; }
     void potong(const DkScissor &s)
@@ -469,6 +476,7 @@ struct Layar final : GsvkLayar {
 }
 
 uint32_t gsdk_fps() { return g_fps; }
+double gsdk_detikGpu() { return g_detikGpu; }
 bool gsdk_mulai(const GsdkAtur &k, GsvkAlat &a, GsvkLayar *&l)
 {
     g_atur = k; DkDeviceMaker d; dkDeviceMakerDefaults(&d); d.cbDebug = salahDk;
@@ -476,7 +484,7 @@ bool gsdk_mulai(const GsdkAtur &k, GsvkAlat &a, GsvkLayar *&l)
     g_dk = dkDeviceCreate(&d); if (!g_dk) { catat("[deko3d] alat gagal dibuat"); return false; }
     DkQueueMaker q; dkQueueMakerDefaults(&q, g_dk); q.flags = DkQueueFlags_Graphics | DkQueueFlags_DisableZcull; q.commandMemorySize = 1u << 20; q.flushThreshold = 128u << 10; q.perWarpScratchMemorySize = 0x1000;
     g_q = dkQueueCreate(&q); if (!g_q) { catat("[deko3d] antrean gagal dibuat"); return false; }
-    g_ubo = memori(UBO * 2, DUA); std::memset(g_ubo.cpu, 0, UBO * 2); g_desG = memori(N_GAMBAR * sizeof(DkImageDescriptor), DUA); g_desS = memori(N_SAMPEL * sizeof(DkSamplerDescriptor), DUA);
+    g_ubo = memori(UBO * 2, DUA); std::memset(g_ubo.cpu, 0, UBO * 2); g_desG = memori(N_GAMBAR * sizeof(DkImageDescriptor), DUA); g_desS = memori(N_SAMPEL * sizeof(DkSamplerDescriptor), DUA); g_wkt = memori(32 * 32, DUA); std::memset(g_wkt.cpu, 0, g_wkt.n);
     std::memset(g_desG.cpu, 0, g_desG.n); std::memset(g_desS.cpu, 0, g_desS.n);
     for (uint32_t i = N_GAMBAR; i--;) g_kosong.push_back(i);
     if (!muatShader()) return false;

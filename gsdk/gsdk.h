@@ -12,3 +12,4 @@ struct GsdkAtur {
 };
 bool gsdk_mulai(const GsdkAtur &, GsvkAlat &alat, GsvkLayar *&layar);
 uint32_t gsdk_fps();
+double gsdk_detikGpu();                                          // jumlah waktu GPU bekerja sejak awal (terlambat beberapa frame)
