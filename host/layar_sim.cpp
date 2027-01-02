@@ -1,6 +1,7 @@
 // Layar Vulkan tanpa jendela untuk simulasi (SwiftShader atau GPU apa pun). Potret diambil dari gambar layar.
 //   KOF_POTRET=dir:detik  KOF_LAYAR=1280x960  KOF_GSCPU=1 (kembali ke GS perangkat lunak untuk pembanding)
 #include "gsvk.h"
+#include "kof_asli.h"
 #include "profil_kof.h"
 #include <atomic>
 #include <cstdio>
@@ -70,7 +71,7 @@ std::unique_ptr<GSRasterBackend> buat()
     if (const char *e = std::getenv("KOF_LAYAR")) std::sscanf(e, "%ux%u", &luas.width, &luas.height);
     if (const char *e = std::getenv("KOF_POTRET")) { const std::string s = e; const size_t c = s.rfind(':'); dir = s.substr(0, c); tiap = c == std::string::npos ? 5 : std::atof(s.c_str() + c + 1); }
     if (!siap()) return nullptr;
-    static LayarSim l; GsvkAturan r; r.layar = &l; r.profil = kofProfil(); r.lewati = kofLewatiPada; r.utas = [](const char *n) { if (g_utasMulai) g_utasMulai(n); }; r.folder = std::getenv("KOF_CACHE"); if (const char *e = std::getenv("KOF_SKALA")) r.skala = std::atoi(e);
+    static LayarSim l; GsvkAturan r; r.layar = &l; r.profil = kofProfil(); r.lewati = kofLewatiPada; r.jalurKlip = [](bool b) { static const bool tanpa = std::getenv("KOF_TANPAKLIP") != nullptr; g_asliBoleh.store(b && !tanpa, std::memory_order_relaxed); }; r.utas = [](const char *n) { if (g_utasMulai) g_utasMulai(n); }; r.folder = std::getenv("KOF_CACHE"); if (const char *e = std::getenv("KOF_SKALA")) r.skala = std::atoi(e);
     return gsvk_buat(a, r);
 }
 }

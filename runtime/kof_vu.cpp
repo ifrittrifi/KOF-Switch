@@ -122,6 +122,8 @@ void kofVuKick(KofVu &s, uint32_t alamat)
     g_mem->submitGifPacket(GifPathId::Path1, t, byte);
 }
 
+void kofAsliKirim(const uint8_t *d, uint32_t n) { g_mem->submitGifPacket(GifPathId::Path1, d, n); }
+
 // true = program selesai; false = interpreter meneruskan dari st.pc
 bool kofVuJalan(VU1State &st, uint8_t *mem, PS2Memory *memory)
 {

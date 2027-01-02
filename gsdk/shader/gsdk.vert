@@ -8,13 +8,15 @@ layout(location = 4) in vec4 klemMasuk;
 #endif
 layout(std140, binding = 0) uniform P { vec4 layar; vec4 uv; vec4 wil; vec4 kabut; vec4 uji; } p;
 layout(location = 0) out vec3 vStq;
-layout(location = 1) out vec4 vWarna;
-layout(location = 2) out float vKabut;
+layout(location = 1) noperspective out vec4 vWarna;
+layout(location = 2) noperspective out float vKabut;
 layout(location = 3) flat out vec4 vKlem;
 out gl_PerVertex { invariant vec4 gl_Position; };
 void main() {
-    gl_Position = vec4(pos.xy * p.layar.xy + p.layar.zw, pos.z, 1.0);
-    vStq = stq; vWarna = warna * 255.0; vKabut = lain.x;
+    // lain.y = 1: titik berkoordinat klip; pos sudah dikali w dan w ada di stq.z
+    bool klip = lain.y > 0.5; float w = klip ? stq.z : 1.0;
+    gl_Position = vec4(pos.xy * p.layar.xy + p.layar.zw * w, pos.z, w);
+    vStq = klip ? vec3(stq.xy, 1.0) : stq; vWarna = warna * 255.0; vKabut = lain.x;
 #if SPR != 0
     vKlem = klemMasuk;
 #else

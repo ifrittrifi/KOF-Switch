@@ -33,7 +33,7 @@ target_include_directories(iop PUBLIC ${PS2RECOMP}/ps2xIOP/include PRIVATE ${PS2
 
 file(GLOB_RECURSE RT_SRC ${RT}/src/lib/*.cpp)
 list(FILTER RT_SRC EXCLUDE REGEX "ps2_(debug_panel|vita_runtime|android_runtime)\\.cpp$")
-add_library(rt STATIC ${RT_SRC} runtime/kof_panggil.cpp runtime/kof_vu.cpp runtime/kof_tamu.cpp runtime/kof_cheat.cpp)
+add_library(rt STATIC ${RT_SRC} runtime/kof_panggil.cpp runtime/kof_vu.cpp runtime/kof_asli.cpp runtime/kof_tamu.cpp runtime/kof_cheat.cpp)
 target_compile_definitions(rt PRIVATE PS2X_HAS_FFMPEG=0)
 target_include_directories(rt PUBLIC ${CMAKE_SOURCE_DIR}/host ${CMAKE_SOURCE_DIR}/runtime ${GEN} ${RT}/include ${RT}/src/lib/Kernel)
 target_link_libraries(rt PUBLIC iop)

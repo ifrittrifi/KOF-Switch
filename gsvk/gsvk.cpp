@@ -75,6 +75,7 @@ public:
         std::memcpy(p + 8, v, n * sizeof(GSVertex)); terbit();
     }
     bool BisaStrip() const override { return m_langsung; }
+    void SegitigaKlip(const uint8_t *d, uint32_t n, uint32_t ni) override { if (m_langsung && !m_lewatGs) klip(d, n, ni); }
     bool Strip(const GSStripMentah &r) override { return m_langsung && (m_lewatGs || strip(r)); }
     void Submit(const GSPrimitiveBatch &b) override { Keadaan(b.state); Prim(b.vertices.data(), b.vertexCount, b.state.prim.type, false); }
     void LoadClut(const GSTex0Reg &t, const GSTexClutReg &c) override
@@ -790,6 +791,31 @@ private:
         if (ix != ix0) { m_nI += uint32_t(ix - ix0); float k[4]; _mm_storeu_ps(k, kena); m_kena.gabung({int(-k[2]), int(-k[3]), int(k[0]) + 1, int(k[1]) + 1}); }
         return true;
     }
+    // Titik dengan w asli: shader vertex mengembalikan w ke GPU, jadi pemotongan dan perspektif dikerjakan di sana.
+    void klip(const uint8_t *data, uint32_t n, uint32_t ni)
+    {
+        if (m_siapkan) siapkan();
+        if (m_lewat || !ni) return;
+        m_petaAkhir = nullptr;
+        if (!tempat(n, ni)) {
+            if (m_vPakai + n * sizeof(Titik) > VBYTE) { m_vb = ambil(VBYTE, 48); m_vPakai = 0; }
+            if (m_iPakai + ni * 2 > IBYTE) { m_ib = ambil(IBYTE); m_iPakai = 0; }
+        }
+        float k[4]; std::memcpy(k, data, 16); const uint8_t *p = data + 16; Titik *d = titik(m_nV); uint32_t lo = m_vaMin, hi = m_vaMax;
+        const __m128 geser = _mm_setr_ps(m_ox, m_oy, 0, 0), kz = _mm_setr_ps(1, 1, m_zk, 1);
+        for (uint32_t i = 0; i < n; ++i, p += 32, ++d) {
+            const __m128 v = _mm_loadu_ps(reinterpret_cast<const float *>(p)), w = _mm_shuffle_ps(v, v, 0xFF);
+            _mm_storeu_ps(&d->x, _mm_mul_ps(_mm_sub_ps(v, _mm_mul_ps(geser, w)), kz));        // {x, y, z, (w)}
+            float f[2]; std::memcpy(f, p + 16, 8); uint32_t c[2]; std::memcpy(c, p + 24, 8);
+            d->q = _mm_cvtss_f32(w); d->s = f[0] * m_tw; d->t = f[1] * m_th; d->warna = c[0]; d->lain = (c[1] & 255) | 0xFF00u;
+            lo = std::min(lo, c[0] >> 24); hi = std::max(hi, c[0] >> 24);
+        }
+        uint16_t *ix = reinterpret_cast<uint16_t *>(m_ib.p + m_iPakai) + m_nI; const uint16_t dasar = uint16_t(m_nV);
+        for (uint32_t i = 0; i < ni; ++i) { uint16_t x; std::memcpy(&x, p + i * 2, 2); ix[i] = uint16_t(x + dasar); }
+        m_nV += n; m_nI += ni; H.prim += ni / 3; m_vaMin = uint8_t(lo); m_vaMax = uint8_t(hi); m_strip[0] = m_strip[1] = ~0u;
+        auto j = [](float x) { return int(std::clamp(x, -8192.0f, 8192.0f)); };
+        m_kena.gabung({j(k[0] - m_ox) - 1, j(k[1] - m_oy) - 1, j(k[2] - m_ox) + 1, j(k[3] - m_oy) + 1});
+    }
     void sprite(const GSVertex &a, const GSVertex &b)
     {
         float x0 = a.x - m_ox, y0 = a.y - m_oy, x1 = b.x - m_ox, y1 = b.y - m_oy, u0 = 0, v0 = 0, u1 = 0, v1 = 0;
@@ -997,6 +1023,7 @@ private:
     void tampil(const GSPresentationRequest &q, bool lewat)
     {
         ++H.frame; m_lebar = m_r.profil && m_r.profil->lebar(q.vsyncTick);
+        if (m_r.jalurKlip) m_r.jalurKlip(!m_lebar || m_r.profil->tigaDimensiUtuh());
         if (lewat) { tembak(); return; }
         static const int lapor = std::getenv("GSVK_LAPOR") ? std::atoi(std::getenv("GSVK_LAPOR")) : 0; static int ke = 0; if (lapor && ++ke % lapor == 0) { H.frame = lapor; laporan(); H = GsvkHitung{}; H.frame = 1; }
         const bool a = q.pmode & 1, b = q.pmode & 2; uint64_t df = a ? q.dispfb1 : q.dispfb2, ds = a ? q.display1 : q.display2; uint32_t fbw = df >> 9 & 63; Target *t = nullptr; int w = 640, h = 448, ox = 0, oy = 0;

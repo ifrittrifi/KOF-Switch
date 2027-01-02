@@ -29,6 +29,8 @@ struct KofVuKeping { uint16_t awal, n; uint64_t sidik; };
 struct KofVuGambar { uint16_t awal, n, keping, jumlah; KofVuFn fn; };
 extern const KofVuGambar g_vuGambar[]; extern const unsigned g_vuJumlah; extern const KofVuKeping g_vuKeping[];
 void kofVuKick(KofVu &s, uint32_t alamat);
+bool kofAsliPanggung(KofVu &s, V4 f2, V4 b0, V4 b1, V4 b2, V4 b3);    // kof_asli.cpp
+bool kofAsliKulit(KofVu &s, V4 f2, V4 b0, V4 b1, V4 b2, V4 b3);
 
 VI uint64_t kofVuSidik(const uint8_t *p, unsigned n)   // n pasangan
 {

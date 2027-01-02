@@ -5,6 +5,8 @@ sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from vu_ambil import ambil
 BC='xyzw'
 def s11(v):v&=0x7ff;return v-0x800 if v&0x400 else v
+# Awal kumpulan pada program terberat -> fungsi yang mengerjakannya langsung (runtime/kof_asli.cpp) dan tujuan setelahnya.
+ASLI={(42,0x33):('kofAsliPanggung',0x72b),(68,0x27):('kofAsliKulit',0x5ad)};ASLI_ADA=set()
 # Alamat memori data: register + ofset. Register 0 berarti alamat tetap, dibungkus di sini.
 def AL(r,im):
     if not r:return '%d, 0'%(im&0x3ff)
@@ -445,6 +447,8 @@ def program(idx,A,P,entri):
     for k,(b,seq,akhir) in enumerate(blok):
         jepit={};alir(k,KT[k],jepit)
         SIM.clear();off,T,_=J[k];w('L%x: {'%(A+b));tunda=None;kick=None;awal_isi=len(out)
+        if (idx,A+b) in ASLI:
+            nm,ke=ASLI[idx,A+b];assert ke-A in pos,(idx,ke);ASLI_ADA.add((idx,A+b));w('    if (%s(s, f2, f28, f29, f30, f31)) goto L%x;'%(nm,ke))
         def JF(r,i):return ('jepit(f%d)' if r in jepit[i] else 'f%d')%r
         dipakai=set()
         for n,i in enumerate(seq):
@@ -634,6 +638,7 @@ def main():
     H='#include "kof_vu.h"\n#include <bit>\n'
     per=6;f=0
     ada=set()
+    assert ASLI_ADA==set(ASLI),ASLI_ADA
     def tulis(nm,s):
         ada.add(nm);p=out+'/'+nm
         if not os.path.exists(p) or open(p).read()!=s:open(p,'w').write(s)

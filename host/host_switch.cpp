@@ -3,6 +3,7 @@
 #include "raylib.h"
 #include "analog.h"
 #include "gsvk.h"
+#include "kof_asli.h"
 #include "profil_kof.h"
 #include "kof_cheat.h"
 #include "ps2_runtime.h"
@@ -42,12 +43,12 @@ u64 g_hold = 0;
 struct Utas { const char *nama; Handle h; u64 lalu; } g_utas[8]; std::atomic<int> g_nUtas{0};
 void utasMulai(const char *nama)
 {
-    // Inti yang disukai: 1 = kode game, 2 = VIF/VU1, 0 = GS + tampilan + penyalin rantai DMA. Kernel boleh memindahkan bila inti lain kosong.
+    // Inti yang disukai: 1 = kode game, 2 = VIF/VU1, 0 = GS + tampilan + penyalin rantai DMA + IOP/suara. Kernel boleh memindahkan bila inti lain kosong.
     const int inti = !std::strcmp(nama, "game") ? 1 : !std::strcmp(nama, "grafis") ? 2 : 0;
     const Handle h = threadGetCurHandle();
     const Result r = svcSetThreadCoreMask(h, inti, 7);
-    // "salin" berbagi inti 0 dengan GS dan kerjanya singkat, tetapi ditunggu grafis: selalu didahulukan.
-    if (!std::strcmp(nama, "salin")) { s32 p = 0x2C; if (R_SUCCEEDED(svcGetThreadPriority(&p, h))) svcSetThreadPriority(h, u32(p - 1)); }
+    // "salin" dan "iop" berbagi inti 0 dengan GS dan kerjanya singkat-singkat, tetapi ditunggu grafis/game: selalu didahulukan.
+    if (!std::strcmp(nama, "salin") || !std::strcmp(nama, "iop")) { s32 p = 0x2C; if (R_SUCCEEDED(svcGetThreadPriority(&p, h))) svcSetThreadPriority(h, u32(p - 1)); }
     const int n = g_nUtas.fetch_add(1);
     if (n < 8) g_utas[n] = {nama, h, 0};
     std::printf("[utas] %s inti %d (%x)\n", nama, inti, r);
@@ -67,7 +68,7 @@ void laporUtas()
         // kecepatan suara = waktu game / waktu nyata: di bawah 100% berarti game lambat dan suara pasti terputus
         std::printf(" | layar %u fps | suara %.0f%% putus %llu buang %llu\n", LAYAR_FPS(), 100.0 * double(d - dorong) / 48000.0 * double(armGetSystemTickFreq()) / double(kini - lalu),
                     (unsigned long long)(u - habis), (unsigned long long)(b - buang));
-        dorong = d; buang = b; habis = u; std::fflush(stdout);
+        laporAsli(); dorong = d; buang = b; habis = u; std::fflush(stdout);
     }
     lalu = kini;
 }
@@ -81,7 +82,7 @@ std::unique_ptr<GSRasterBackend> buat()
     k.ukuran = [](uint32_t &w, uint32_t &h) { const bool dok = appletGetOperationMode() == AppletOperationMode_Console; w = dok ? 1920 : 1280; h = dok ? 1080 : 720; };
     GsvkAlat a; GsvkLayar *l = nullptr;
     if (!gsdk_mulai(k, a, l)) { std::printf("[layar] deko3d gagal\n"); std::fflush(stdout); return nullptr; }
-    GsvkAturan r; r.skala = 2; r.layar = l; r.profil = kofProfil(); r.utas = utasMulai;      // folder kosong: cache Vulkan tidak disentuh
+    GsvkAturan r; r.skala = 2; r.layar = l; r.profil = kofProfil(); r.utas = utasMulai; r.jalurKlip = [](bool b) { g_asliBoleh.store(b, std::memory_order_relaxed); };      // folder kosong: cache Vulkan tidak disentuh
     return gsvk_buat(a, r);
 }
 #else
@@ -105,7 +106,7 @@ std::unique_ptr<GSRasterBackend> buat()
     if (const int r = mesabo2_init(&k, &g_vk)) { std::printf("[layar] MesaBO2 gagal (%d)\n", r); std::fflush(stdout); return nullptr; }
     g_vkOk = true; std::printf("[layar] %s %ux%u\n", g_vk.gpu_name, g_vk.extent.width, g_vk.extent.height); std::fflush(stdout);
     GsvkAlat a{g_vk.instance, g_vk.physical_device, g_vk.device, g_vk.queue, g_vk.queue_family, g_vk.gipa, g_vk.gdpa};
-    GsvkAturan r; r.skala = 2; r.layar = &g_layar; r.profil = kofProfil(); r.utas = utasMulai; r.folder = "/switch/KOF-Switch";
+    GsvkAturan r; r.skala = 2; r.layar = &g_layar; r.profil = kofProfil(); r.utas = utasMulai; r.jalurKlip = [](bool b) { g_asliBoleh.store(b, std::memory_order_relaxed); }; r.folder = "/switch/KOF-Switch";
     return gsvk_buat(a, r);
 }
 #endif

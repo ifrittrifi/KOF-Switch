@@ -29,7 +29,7 @@ Analog kiri atau tombol arah = gerak. B/A/Y/X = silang/bulat/kotak/segitiga menu
 | rekam | true | perekam kinerja `KOF-Switch.profil` (maks. 24 MB, ditulis ulang tiap main) |
 
 ## Susunan
-`gsvk/` perender GS umum (bisa dipakai game PS2 lain) · `gsdk/` jalur GPU deko3d · `profil/kof/` jalan pintas khusus game ini · `runtime/` panggilan langsung, VU1, cheat ·
+`gsvk/` perender GS umum (bisa dipakai game PS2 lain) · `gsdk/` jalur GPU deko3d · `profil/kof/` jalan pintas khusus game ini · `runtime/` panggilan langsung, VU1, model karakter/panggung ke GPU (`kof_asli.cpp`), cheat ·
 `host/` Switch dan simulasi · `tools/` penerjemah dan build.
 
 Lisensi GPLv3 (turunan PS2Recomp). Memakai MesaBO2-Switch, deko3d (zlib) dan sse2neon; shader dikompilasi dengan uam dari mgr-nx-deko.

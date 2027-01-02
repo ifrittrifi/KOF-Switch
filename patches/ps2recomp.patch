@@ -1,3 +1,18 @@
+diff --git a/ps2xIOP/include/ps2x/iop/iop_subsystem.h b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
+index 3c39b7e..bd49968 100644
+--- a/ps2xIOP/include/ps2x/iop/iop_subsystem.h
++++ b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
+@@ -29,6 +29,10 @@ namespace ps2x::iop
+         // Returns the id of the physical IRX whose image contains the IOP address, or -1.
+         [[nodiscard]] int32_t findModuleByAddress(uint32_t iopAddress) const noexcept;
+         void runEeCycles(uint64_t eeCycles) noexcept;
++        // Mulai menjalankan IOP di thread sendiri. Waktu IOP diserahkan per jatah tetap dan hasilnya (tulisan ke RAM EE,
++        // perintah SIF) baru diterapkan oleh thread EE di batas jatah, jadi urutannya selalu sama. Panggilan EE lain ke
++        // kelas ini menunggu jatah yang berjalan dan mengejar waktu dulu.
++        void mulaiPekerja(void (*mulai)(const char *));
+ 
+         [[nodiscard]] RpcAbi selectRpcAbi(const RpcAbiRequest &request) const;
+         [[nodiscard]] bool canBindRpc(uint32_t sid) const noexcept;
 diff --git a/ps2xIOP/src/emulator/core/iop_cpu.cpp b/ps2xIOP/src/emulator/core/iop_cpu.cpp
 index 511e3a8..cce90e4 100644
 --- a/ps2xIOP/src/emulator/core/iop_cpu.cpp
@@ -575,6 +590,371 @@ index a95a463..a104df3 100644
          if (request.receive.address != 0u && request.receive.size != 0u && returnPointer != 0u)
          {
              const uint32_t physical = IopMemory::physicalAddress(returnPointer);
+diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+index 58ae756..28e34af 100644
+--- a/ps2xIOP/src/iop_subsystem.cpp
++++ b/ps2xIOP/src/iop_subsystem.cpp
+@@ -6,19 +6,126 @@
+ #include "module_factories.h"
+ #include "ps2x/iop/ps2_path.h"
+ 
++#include <atomic>
++#include <condition_variable>
++#include <cstring>
++#include <mutex>
++#include <pthread.h>
+ #include <sstream>
++#include <vector>
+ #include <unordered_map>
+ #include <unordered_set>
+ #include <utility>
+ 
+ namespace ps2x::iop
+ {
++    namespace
++    {
++        // Meneruskan semuanya ke host asli, kecuali tiga hal yang mengubah keadaan EE: selama dijalankan di thread IOP,
++        // tulisan ke RAM EE dan perintah SIF diantre dulu lalu diterapkan berurutan oleh thread EE.
++        class HostAntre final : public IopHost
++        {
++        public:
++            explicit HostAntre(IopHost &h) : asli(h) {}
++            bool readGuest(uint32_t a, void *d, size_t n) const override { return asli.readGuest(a, d, n); }
++            bool writeGuest(uint32_t a, const void *s, size_t n) override
++            {
++                if (!tunda())
++                    return asli.writeGuest(a, s, n);
++                simpan(Jenis::Tulis, a, s, n);
++                return true;
++            }
++            bool zeroGuest(uint32_t a, size_t n) override
++            {
++                if (!tunda())
++                    return asli.zeroGuest(a, n);
++                antre.push_back({Jenis::Nol, a, 0u, n});
++                return true;
++            }
++            bool normalizeGuestAddress(uint32_t a, uint32_t &o) const override { return asli.normalizeGuestAddress(a, o); }
++            bool readIopMemory(uint32_t a, void *d, size_t n) const override { return asli.readIopMemory(a, d, n); }
++            bool writeIopMemory(uint32_t a, const void *s, size_t n) override { return asli.writeIopMemory(a, s, n); }
++            bool zeroIopMemory(uint32_t a, size_t n) override { return asli.zeroIopMemory(a, n); }
++            bool normalizeIopAddress(uint32_t a, uint32_t &o) const override { return asli.normalizeIopAddress(a, o); }
++            uint32_t allocateIopHandle(IopHandleKind k) override { return asli.allocateIopHandle(k); }
++            uint32_t allocateGuest(uint32_t n, uint32_t a) override { return asli.allocateGuest(n, a); }
++            void freeGuest(uint32_t a) override { asli.freeGuest(a); }
++            void audioCommand(uint32_t sid, uint32_t f, GuestBuffer s, GuestBuffer r) override { asli.audioCommand(sid, f, s, r); }
++            void audioOutput(const int16_t *s, size_t n) override { asli.audioOutput(s, n); }
++            std::string hostPath(HostPathKind k) const override { return asli.hostPath(k); }
++            std::string translateGuestPath(std::string_view p) const override { return asli.translateGuestPath(p); }
++            uint64_t openHostFile(std::string_view p) override { return asli.openHostFile(p); }
++            bool hostFileSize(uint64_t h, uint64_t &n) const override { return asli.hostFileSize(h, n); }
++            bool readHostFile(uint64_t h, uint64_t o, void *d, size_t n, size_t &r) override { return asli.readHostFile(h, o, d, n, r); }
++            void closeHostFile(uint64_t h) override { asli.closeHostFile(h); }
++            int32_t memoryCard(const MemoryCardRequest &r) override { return asli.memoryCard(r); }
++            bool hasGuestFunction(uint32_t a) const override { return asli.hasGuestFunction(a); }
++            bool invokeGuestFunction(uint64_t t, uint32_t f, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t *r) override { return asli.invokeGuestFunction(t, f, a, b, c, d, r); }
++            bool sendSifCommand(uint32_t id, const void *p, size_t n) override
++            {
++                if (!tunda())
++                    return asli.sendSifCommand(id, p, n);
++                simpan(Jenis::Perintah, id, p, n);
++                return true;
++            }
++            void log(LogLevel l, std::string_view m) override { asli.log(l, m); }
++
++            // Dipanggil thread EE saat pekerja diam.
++            void terapkan()
++            {
++                if (antre.empty())
++                    return;
++                // Perintah SIF dapat memanggil balik ke sini, jadi antrean dipindah dulu.
++                std::vector<Tugas> t;
++                std::vector<uint8_t> i;
++                t.swap(antre);
++                i.swap(isi);
++                for (const Tugas &x : t)
++                {
++                    if (x.jenis == Jenis::Tulis)
++                        (void)asli.writeGuest(x.alamat, i.data() + x.awal, x.n);
++                    else if (x.jenis == Jenis::Nol)
++                        (void)asli.zeroGuest(x.alamat, x.n);
++                    else
++                        (void)asli.sendSifCommand(x.alamat, i.data() + x.awal, x.n);
++                }
++                if (antre.empty())
++                {
++                    t.clear();
++                    i.clear();
++                    antre.swap(t);      // pakai lagi memorinya
++                    isi.swap(i);
++                }
++            }
++
++            std::atomic<bool> berjalan{false}; // pekerja sedang mengerjakan satu jatah
++            pthread_t pekerja{};
++            bool diPekerja() const { return berjalan.load(std::memory_order_acquire) && pthread_equal(pthread_self(), pekerja); }
++
++        private:
++            enum class Jenis : uint8_t { Tulis, Nol, Perintah };
++            struct Tugas { Jenis jenis; uint32_t alamat; size_t awal, n; };
++            bool tunda() const { return diPekerja(); }
++            void simpan(Jenis j, uint32_t a, const void *s, size_t n)
++            {
++                const size_t awal = isi.size();
++                isi.resize(awal + n);
++                if (n != 0u)
++                    std::memcpy(isi.data() + awal, s, n);
++                antre.push_back({j, a, awal, n});
++            }
++            IopHost &asli;
++            std::vector<Tugas> antre;
++            std::vector<uint8_t> isi;
++        };
++    }
++
+     class IopSubsystem::Impl
+     {
+     public:
+         explicit Impl(IopHost &hostRef)
+             : host(hostRef),
+-              emulator(hostRef)
++              emulator(host)
+         {
+             coreServices.emplace_back(detail::createMcservService(host));
+             coreServices.emplace_back(detail::createDbcmanService(host));
+@@ -78,7 +185,106 @@ namespace ps2x::iop
+             host.log(hle ? LogLevel::Info : LogLevel::Warning, message);
+         }
+ 
+-        IopHost &host;
++        // ---- pekerja ----
++        static constexpr uint64_t kJatah = 294912u;        // 1 ms waktu EE; sama dengan paling lama telatnya hasil IOP
++        static constexpr uint64_t kLompat = 4u * kJatah;   // EE baru saja menganggur: tak ada yang dihemat, kerjakan langsung
++
++        static void *utama(void *p) { static_cast<Impl *>(p)->putaran(); return nullptr; }
++        void putaran()
++        {
++            if (mulaiUtas)
++                mulaiUtas("iop");
++            std::unique_lock<std::mutex> l(kunci);
++            for (;;)
++            {
++                ada.wait(l, [this] { return henti || jatah != 0u; });
++                if (jatah == 0u)
++                    return;
++                const uint64_t n = jatah;
++                l.unlock();
++                emulator.runEeCycles(n);
++                l.lock();
++                jatah = 0u;
++                host.berjalan.store(false, std::memory_order_release);
++                usai.notify_all();
++            }
++        }
++        void mulai(void (*f)(const char *))
++        {
++            if (aktif)
++                return;
++            mulaiUtas = f;
++            henti = false;
++            pthread_attr_t a;
++            pthread_attr_init(&a);
++            pthread_attr_setstacksize(&a, 1u << 20);       // rantai panggilan IRX lebih dalam dari tumpukan bawaan thread Switch
++            aktif = pthread_create(&host.pekerja, &a, &Impl::utama, this) == 0;
++            pthread_attr_destroy(&a);
++        }
++        void hentikan()
++        {
++            if (!aktif)
++                return;
++            tungguUsai();
++            {
++                std::lock_guard<std::mutex> l(kunci);
++                henti = true;
++                ada.notify_all();
++            }
++            pthread_join(host.pekerja, nullptr);
++            aktif = false;
++        }
++        void tungguUsai()
++        {
++            if (!host.berjalan.load(std::memory_order_acquire))
++                return;
++            std::unique_lock<std::mutex> l(kunci);
++            usai.wait(l, [this] { return jatah == 0u; });
++        }
++        // Semua panggilan EE selain runEeCycles lewat sini: IOP diam dan jamnya sama dengan jam EE.
++        void sinkron()
++        {
++            if (!aktif || host.diPekerja())
++                return;
++            tungguUsai();
++            host.terapkan();
++            if (const uint64_t n = std::exchange(tertunda, 0u))
++                emulator.runEeCycles(n);
++        }
++        void majukan(uint64_t n)
++        {
++            if (!aktif)
++            {
++                emulator.runEeCycles(n);
++                return;
++            }
++            tertunda += n;
++            if (tertunda < kJatah)
++                return;
++            if (tertunda >= kLompat)
++            {
++                sinkron();
++                return;
++            }
++            tungguUsai();
++            host.terapkan();
++            const uint64_t serah = std::exchange(tertunda, 0u);
++            if (serah == 0u)        // perintah SIF di atas sudah mengejar waktunya
++                return;
++            std::lock_guard<std::mutex> l(kunci);
++            jatah = serah;
++            host.berjalan.store(true, std::memory_order_release);
++            ada.notify_one();
++        }
++
++        std::mutex kunci;
++        std::condition_variable ada, usai;
++        uint64_t jatah = 0;         // dijaga kunci; 0 = pekerja diam
++        uint64_t tertunda = 0;      // hanya thread EE
++        bool henti = false, aktif = false;
++        void (*mulaiUtas)(const char *) = nullptr;
++
++        HostAntre host;
+         detail::ServiceList coreServices;
+         std::unordered_map<uint32_t, detail::IopService *> routes;
+         std::vector<std::string> loadOutcomes;
+@@ -93,12 +299,22 @@ namespace ps2x::iop
+     {
+     }
+ 
+-    IopSubsystem::~IopSubsystem() = default;
++    IopSubsystem::~IopSubsystem()
++    {
++        if (m_impl)
++            m_impl->hentikan();
++    }
++
++    void IopSubsystem::mulaiPekerja(void (*mulai)(const char *))
++    {
++        m_impl->mulai(mulai);
++    }
+     IopSubsystem::IopSubsystem(IopSubsystem &&) noexcept = default;
+     IopSubsystem &IopSubsystem::operator=(IopSubsystem &&) noexcept = default;
+ 
+     void IopSubsystem::reset()
+     {
++        m_impl->sinkron();
+         m_impl->moduleManager.reset();
+         m_impl->loadOutcomes.clear();
+         m_impl->loggedLoadPaths.clear();
+@@ -116,6 +332,7 @@ namespace ps2x::iop
+ 
+     ModuleLoadResult IopSubsystem::loadModule(std::string_view path, const void *arguments, uint32_t argumentSize)
+     {
++        m_impl->sinkron();
+         const ParsedPs2Path parsed = parsePs2Path(path);
+         if (!parsed)
+             return {true, -1, -1};
+@@ -147,11 +364,13 @@ namespace ps2x::iop
+ 
+     ModuleLoadResult IopSubsystem::loadModuleBuffer(uint32_t guestAddress, const void *arguments, uint32_t argumentSize)
+     {
++        m_impl->sinkron();
+         return m_impl->emulator.loadModuleBuffer(guestAddress, arguments, argumentSize);
+     }
+ 
+     bool IopSubsystem::stopModule(int32_t moduleId, int32_t *result)
+     {
++        m_impl->sinkron();
+         if (m_impl->moduleManager.stopHle(moduleId, result))
+         {
+             m_impl->rebuildRoutes();
+@@ -166,12 +385,13 @@ namespace ps2x::iop
+ 
+     int32_t IopSubsystem::findModuleByAddress(uint32_t iopAddress) const noexcept
+     {
++        m_impl->sinkron();
+         return m_impl->emulator.findModuleByAddress(iopAddress);
+     }
+ 
+     void IopSubsystem::runEeCycles(uint64_t eeCycles) noexcept
+     {
+-        m_impl->emulator.runEeCycles(eeCycles);
++        m_impl->majukan(eeCycles);
+     }
+ 
+     RpcAbi IopSubsystem::selectRpcAbi(const RpcAbiRequest &request) const
+@@ -192,6 +412,7 @@ namespace ps2x::iop
+ 
+     bool IopSubsystem::canBindRpc(uint32_t sid) const noexcept
+     {
++        m_impl->sinkron();
+         if (m_impl->routes.find(sid) != m_impl->routes.end())
+         {
+             return true;
+@@ -201,6 +422,7 @@ namespace ps2x::iop
+ 
+     RpcResult IopSubsystem::handleRpc(const RpcRequest &request)
+     {
++        m_impl->sinkron();
+         const auto route = m_impl->routes.find(request.sid);
+         detail::IopService *hle = route != m_impl->routes.end() ? route->second : nullptr;
+ 
+@@ -214,6 +436,7 @@ namespace ps2x::iop
+ 
+     void IopSubsystem::onSifTransfer(const SifTransfer &transfer)
+     {
++        m_impl->sinkron();
+         for (auto &service : m_impl->coreServices)
+         {
+             if (service && m_impl->serviceActive(*service))
+@@ -226,26 +449,31 @@ namespace ps2x::iop
+ 
+     uint32_t IopSubsystem::allocateMemory(uint32_t size, uint32_t alignment)
+     {
++        m_impl->sinkron();
+         return m_impl->emulator.allocateMemory(size, alignment);
+     }
+ 
+     bool IopSubsystem::freeMemory(uint32_t address)
+     {
++        m_impl->sinkron();
+         return m_impl->emulator.freeMemory(address);
+     }
+ 
+     bool IopSubsystem::readMemory(uint32_t address, void *destination, size_t size) const
+     {
++        m_impl->sinkron();
+         return m_impl->emulator.readMemory(address, destination, size);
+     }
+ 
+     bool IopSubsystem::writeMemory(uint32_t address, const void *source, size_t size)
+     {
++        m_impl->sinkron();
+         return m_impl->emulator.writeMemory(address, source, size);
+     }
+ 
+     bool IopSubsystem::zeroMemory(uint32_t address, size_t size)
+     {
++        m_impl->sinkron();
+         return m_impl->emulator.zeroMemory(address, size);
+     }
+ 
+@@ -256,6 +484,7 @@ namespace ps2x::iop
+ 
+     DebugSnapshot IopSubsystem::debugSnapshot() const
+     {
++        m_impl->sinkron();
+         DebugSnapshot snapshot;
+         snapshot.emulatorCycles = m_impl->emulator.cycles();
+         snapshot.emulatorInstructions = m_impl->emulator.instructions();
 diff --git a/ps2xRecomp/src/lib/control_flow_analyzer.cpp b/ps2xRecomp/src/lib/control_flow_analyzer.cpp
 index f493863..a009e12 100644
 --- a/ps2xRecomp/src/lib/control_flow_analyzer.cpp
@@ -874,7 +1254,7 @@ index cfacd16..abc7d1d 100644
      std::thread::id m_executorThread{};
      std::atomic<bool> m_running{false};
 diff --git a/ps2xRuntime/include/runtime/gs/gs_backend.h b/ps2xRuntime/include/runtime/gs/gs_backend.h
-index 3f00d01..827357f 100644
+index 3f00d01..c373ba4 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_backend.h
 +++ b/ps2xRuntime/include/runtime/gs/gs_backend.h
 @@ -5,6 +5,17 @@
@@ -895,7 +1275,7 @@ index 3f00d01..827357f 100644
  class GSRasterBackend
  {
  public:
-@@ -31,4 +42,24 @@ public:
+@@ -31,4 +42,28 @@ public:
      virtual void WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value) = 0;
      virtual void SnapshotVram(std::vector<uint8_t> &out) const = 0;
      virtual GSTransferSnapshot GetTransferSnapshot() const = 0;
@@ -906,6 +1286,10 @@ index 3f00d01..827357f 100644
 +    virtual void Keadaan(const GSDrawState &) {}
 +    virtual void Prim(const GSVertex *, int, GSPrimType, bool) {}
 +    // Menggambar seluruh strip sekaligus; hasilnya sama dengan Prim() per segitiga. false = pakai Prim().
++    // Segitiga dengan koordinat klip (x, y, z sudah dikali w): {kotak layar x0 y0 x1 y1}, n titik 32 byte {x, y, z, w, s, t, RGBA,
++    // kabut}, lalu ni indeks 16 bit. GPU yang memotong dan membagi perspektifnya.
++    static constexpr uint32_t kTandaKlip = 0x464F4B21u;
++    virtual void SegitigaKlip(const uint8_t *, uint32_t /*n*/, uint32_t /*ni*/) {}
 +    virtual bool BisaStrip() const { return false; }
 +    virtual bool Strip(const GSStripMentah &) { return false; }
 +    // Backend yang menampilkan sendiri: dipanggil tiap vblank di thread game.
@@ -1810,7 +2194,7 @@ index 010bda4..ef8ca49 100644
      {
          SubmitNow(batch);
 diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
-index 9281d5f..0270afb 100644
+index 9281d5f..2a6c084 100644
 --- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 @@ -524,6 +524,11 @@ GSPresentationRequest GS::buildPresentationRequestUnlocked() const
@@ -1825,7 +2209,7 @@ index 9281d5f..0270afb 100644
  void GS::latchHostPresentationFrame()
  {
      GSPresentationRequest request{};
-@@ -638,6 +643,125 @@ bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
+@@ -638,12 +643,144 @@ bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
      return true;
  }
  
@@ -1951,7 +2335,26 @@ index 9281d5f..0270afb 100644
  void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
  {
      std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
-@@ -695,7 +819,65 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+     if (!data || sizeBytes < 16 || !m_backend)
+         return;
+ 
++    // Kumpulan segitiga berkoordinat klip dari host (GSRasterBackend::SegitigaKlip), bukan paket GIF sungguhan.
++    if (uint32_t t[4]; sizeBytes >= 64u && (std::memcpy(t, data, 16), t[0] == 0x8000u && t[2] == GSRasterBackend::kTandaKlip))
++    {
++        writeRegister(GS_REG_PRIM, (t[1] >> 15) & 0x7FFu);
++        if (m_keadaanBerubah)
++        {
++            m_backend->Keadaan(buildDrawBatch(0).state);
++            m_keadaanBerubah = false;
++        }
++        m_backend->SegitigaKlip(data + 16, t[3] & 0xFFFFu, t[3] >> 16);
++        return;
++    }
++
+     if (tryProcessNativeImageUploadPacket(data, sizeBytes))
+         return;
+ 
+@@ -695,7 +832,65 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
          for (uint32_t i = 0; i < nreg; ++i)
              regs[i] = static_cast<uint8_t>((tagHi >> (i * 4)) & 0xF);
  
@@ -2018,7 +2421,7 @@ index 9281d5f..0270afb 100644
          {
              for (uint32_t loop = 0; loop < nloop; ++loop)
              {
-@@ -731,7 +913,8 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+@@ -731,7 +926,8 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
              uint32_t imageBytes = nloop * 16;
              if (offset + imageBytes > sizeBytes)
                  imageBytes = sizeBytes - offset;
@@ -2028,7 +2431,7 @@ index 9281d5f..0270afb 100644
              offset += imageBytes;
          }
      }
-@@ -1068,6 +1251,45 @@ void GS::writeRegister(uint8_t regAddr, uint64_t value)
+@@ -1068,6 +1264,45 @@ void GS::writeRegister(uint8_t regAddr, uint64_t value)
  
  void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
  {
@@ -2074,7 +2477,7 @@ index 9281d5f..0270afb 100644
      const bool interestingReg =
          regAddr == GS_REG_PRIM ||
          regAddr == GS_REG_RGBAQ ||
-@@ -1525,87 +1747,20 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+@@ -1525,87 +1760,20 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
      recordRegisterDebugEventUnlocked(regAddr, value);
  }
  
@@ -2082,7 +2485,8 @@ index 9281d5f..0270afb 100644
 -{
 -    ++m_vtxCount;
 -    ++m_vtxIndex;
--
++void GS::vertexKick(bool drawing) { kickInti(drawing); }
+ 
 -    PS2_IF_AGRESSIVE_LOGS({
 -        const uint32_t debugIndex = s_debugGsVertexKickCount.fetch_add(1, std::memory_order_relaxed);
 -        if (debugIndex < 96u)
@@ -2094,8 +2498,7 @@ index 9281d5f..0270afb 100644
 -                                         << std::endl);
 -        }
 -    });
-+void GS::vertexKick(bool drawing) { kickInti(drawing); }
- 
+-
 -    int needed = 0;
 -    switch (m_prim.type)
 -    {
@@ -2173,7 +2576,7 @@ index 9281d5f..0270afb 100644
  }
  
  void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
-@@ -1659,6 +1814,9 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
+@@ -1659,6 +1827,9 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
      }
  
      m_backend = std::move(backend);
@@ -3590,7 +3993,7 @@ index 95f0c19..8fc8d30 100644
                 (ctrl & 0x8u);
          return stat;
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..ac0f2ba 100644
+index e60e0ba..a587594 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -577,6 +577,7 @@ PS2Runtime::PS2Runtime()
@@ -3994,7 +4397,7 @@ index e60e0ba..ac0f2ba 100644
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
  
      // A blank image to use as a framebuffer
-@@ -2474,7 +2557,14 @@ void PS2Runtime::run()
+@@ -2474,7 +2557,15 @@ void PS2Runtime::run()
      // drawing on the game thread.
      {
          const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
@@ -4005,12 +4408,13 @@ index e60e0ba..ac0f2ba 100644
 +            m_gs.setRasterBackend(std::move(khusus));
 +            if (!std::getenv("KOF_SATU"))
 +                m_memory.mulaiGrafis();
++            if (!std::getenv("KOF_SATU") && !std::getenv("KOF_TANPAIOP")) m_iopSubsystem->mulaiPekerja(g_utasMulai);
 +        }
 +        else if (!asyncSetting || asyncSetting[0] != '0')
          {
              auto backend = std::make_unique<GSCpuBackend>();
              backend->SetAsync(true);
-@@ -2486,6 +2576,8 @@ void PS2Runtime::run()
+@@ -2486,6 +2577,8 @@ void PS2Runtime::run()
      std::thread gameThread([&]()
                             {
          ThreadNaming::SetCurrentThreadName("GameThread");
@@ -4019,7 +4423,7 @@ index e60e0ba..ac0f2ba 100644
          try
          {
              m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
-@@ -2541,7 +2633,8 @@ void PS2Runtime::run()
+@@ -2541,7 +2634,8 @@ void PS2Runtime::run()
          });
          uint32_t presentWidth = FB_WIDTH;
          uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
@@ -4029,7 +4433,7 @@ index e60e0ba..ac0f2ba 100644
  
          BeginDrawing();
          ClearBackground(BLACK);
-@@ -2578,6 +2671,7 @@ void PS2Runtime::run()
+@@ -2578,6 +2672,7 @@ void PS2Runtime::run()
      {
          gameThread.join();
      }

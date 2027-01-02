@@ -28,8 +28,8 @@ layout(std140, binding = 0) uniform P {
 layout(binding = 0) uniform sampler2D tex;
 layout(binding = 1) uniform sampler2D tujuan;
 layout(location = 0) in vec3 vStq;
-layout(location = 1) in vec4 vWarna;
-layout(location = 2) in float vKabut;
+layout(location = 1) noperspective in vec4 vWarna;
+layout(location = 2) noperspective in float vKabut;
 layout(location = 3) flat in vec4 vKlem;
 layout(location = 0) out vec4 keluar;
 
