@@ -2184,7 +2184,7 @@ index 9281d5f..0270afb 100644
  }
  
 diff --git a/ps2xRuntime/src/lib/ps2_audio_stream.cpp b/ps2xRuntime/src/lib/ps2_audio_stream.cpp
-index 70af41d..bf9b23e 100644
+index 70af41d..61fd1ad 100644
 --- a/ps2xRuntime/src/lib/ps2_audio_stream.cpp
 +++ b/ps2xRuntime/src/lib/ps2_audio_stream.cpp
 @@ -28,6 +28,10 @@ size_t Spu2FrameRing::available() const noexcept
@@ -2198,6 +2198,290 @@ index 70af41d..bf9b23e 100644
      const size_t write = m_writeIndex.load(std::memory_order_relaxed);
      const size_t read = m_readIndex.load(std::memory_order_acquire);
      const size_t free = m_capacity - 1u - (write + m_capacity - read) % m_capacity;
+@@ -111,24 +115,169 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
+     return produced;
+ }
+ 
++// Letak p di sekitar `pusat` yang awalnya paling mirip kelanjutan alami potongan terakhir (korelasi ternormalisasi).
++int Spu2Peregang::cari(int pusat) const
++{
++    constexpr int kN = kSambung / 4;
++    float acuan[kN];
++    for (int i = 0; i < kN; ++i)
++    {
++        const int16_t *a = m_ring.frame(static_cast<size_t>(m_lanjut + i * 4));
++        acuan[i] = static_cast<float>(a[0] + a[1]);
++    }
++    const int awal = std::max(0, pusat - kCari), akhir = pusat + kCari;
++    const int lebar = akhir - awal + kSambung;
++    static thread_local std::vector<float> mono;
++    mono.resize(static_cast<size_t>(lebar));
++    for (int i = 0; i < lebar; ++i)
++    {
++        const int16_t *a = m_ring.frame(static_cast<size_t>(awal + i));
++        mono[i] = static_cast<float>(a[0] + a[1]);
++    }
++    auto nilai = [&](int p)
++    {
++        const float *b = mono.data() + (p - awal);
++        float ab = 0.0f, bb = 1.0f;
++        for (int i = 0; i < kN; ++i) { ab += acuan[i] * b[i * 4]; bb += b[i * 4] * b[i * 4]; }
++        return ab / std::sqrt(bb);
++    };
++    int terbaik = std::clamp(pusat, awal, akhir);
++    float skor = nilai(terbaik);
++    for (int p = awal; p <= akhir; p += 6)
++        if (const float v = nilai(p); v > skor) { skor = v; terbaik = p; }
++    const int tengah = terbaik;
++    for (int p = std::max(awal, tengah - 5); p <= std::min(akhir, tengah + 5); ++p)
++        if (const float v = nilai(p); v > skor) { skor = v; terbaik = p; }
++    return terbaik;
++}
++
++// Siapkan satu potongan keluaran. false: antrean belum cukup.
++bool Spu2Peregang::langkah()
++{
++    const int ada = static_cast<int>(m_ring.available());
++    if (m_hening)
++    {
++        if (ada < kSasaran * 3 / 4)
++            return false;
++        for (int i = 0; i < kPotong; ++i)           // mulai lagi dengan halus
++        {
++            const int16_t *a = m_ring.frame(static_cast<size_t>(i));
++            const int w = std::min(i, 480);
++            m_keluar[i * 2] = static_cast<int16_t>(a[0] * w / 480);
++            m_keluar[i * 2 + 1] = static_cast<int16_t>(a[1] * w / 480);
++        }
++        m_hening = false;
++        m_tempo = 1.0;
++        m_lanjut = kPotong;
++        m_letak = kPotong;
++        return true;
++    }
++
++    // Tempo mengikuti isi antrean: pada keseimbangan tempo = laju game, dan makin lambat game makin tipis antreannya.
++    const double sisa = ada - m_letak;
++    double mau = (sisa - kDasar) / (kSasaran - kDasar);
++    mau = mau < 0.8 ? mau / 0.8 : mau > 1.6 ? mau / 1.6 : 1.0; // daerah tenang: diputar apa adanya
++    mau = std::clamp(mau, 0.25, 1.3);
++    m_tempo += (mau - m_tempo) * 0.15;
++    if (std::abs(mau - m_tempo) < 0.01)
++        m_tempo = mau;
++
++    int pusat = static_cast<int>(m_letak);
++    int p = m_lanjut;
++    if (m_tempo != 1.0 || std::abs(pusat - m_lanjut) > kCari)
++    {
++        if (pusat + kCari + std::max(kPotong, kSambung) > ada)
++            pusat = ada - kCari - kPotong;          // hampir habis: ulang sedikit lebih jauh ke belakang
++        if (pusat < 0 || m_lanjut + kSambung > ada)
++            return false;
++        p = cari(pusat);
++        m_letak = pusat;
++    }
++    else
++    {
++        m_letak = m_lanjut;
++    }
++    if (p + kPotong > ada)
++        return false;
++    for (int i = 0; i < kPotong; ++i)
++    {
++        const int16_t *b = m_ring.frame(static_cast<size_t>(p + i));
++        if (i < kSambung && p != m_lanjut)
++        {
++            const int16_t *a = m_ring.frame(static_cast<size_t>(m_lanjut + i));
++            m_keluar[i * 2] = static_cast<int16_t>((a[0] * (kSambung - i) + b[0] * i) / kSambung);
++            m_keluar[i * 2 + 1] = static_cast<int16_t>((a[1] * (kSambung - i) + b[1] * i) / kSambung);
++        }
++        else
++        {
++            m_keluar[i * 2] = b[0];
++            m_keluar[i * 2 + 1] = b[1];
++        }
++    }
++    m_lanjut = p + kPotong;
++    m_letak += kPotong * m_tempo;
++    // Simpan kCari + satu potongan di belakang supaya selalu ada yang bisa diulang.
++    const int buang = std::min(m_lanjut, static_cast<int>(m_letak)) - kCari - kPotong;
++    if (buang > 0)
++    {
++        m_ring.discard(static_cast<size_t>(buang));
++        m_lanjut -= buang;
++        m_letak -= buang;
++    }
++    return true;
++}
++
++void Spu2Peregang::pop(int16_t *out, size_t frames)
++{
++    size_t n = 0u;
++    while (n < frames)
++    {
++        if (m_baca >= kPotong)
++        {
++            if (!langkah())
++            {
++                if (!m_hening)
++                {
++                    // Game berhenti menghasilkan suara (misalnya memuat): redupkan kelanjutannya, jangan dipotong mendadak.
++                    m_putus.fetch_add(1u, std::memory_order_relaxed);
++                    const int ekor = std::clamp(static_cast<int>(m_ring.available()) - m_lanjut, 0, 480);
++                    std::memset(m_keluar, 0, sizeof(m_keluar));
++                    for (int i = 0; i < ekor; ++i)
++                    {
++                        const int16_t *a = m_ring.frame(static_cast<size_t>(m_lanjut + i));
++                        m_keluar[i * 2] = static_cast<int16_t>(a[0] * (ekor - i) / ekor);
++                        m_keluar[i * 2 + 1] = static_cast<int16_t>(a[1] * (ekor - i) / ekor);
++                    }
++                    m_ring.discard(static_cast<size_t>(std::min<int>(m_lanjut + ekor, static_cast<int>(m_ring.available()))));
++                    m_hening = true;
++                    m_baca = 0;
++                    continue;
++                }
++                std::memset(out + n * 2u, 0, (frames - n) * 2u * sizeof(int16_t));
++                return;
++            }
++            m_baca = 0;
++        }
++        const size_t k = std::min(frames - n, static_cast<size_t>(kPotong - m_baca));
++        std::memcpy(out + n * 2u, m_keluar + m_baca * 2, k * 2u * sizeof(int16_t));
++        m_baca += static_cast<int>(k);
++        n += k;
++    }
++}
++
+ namespace
+ {
+     constexpr unsigned int kSpu2SampleRate = 48000u;
+-    // 250 ms of headroom, 40 ms to (re)start, playback rate held around 100 ms of queue, and never more
+-    // than 200 ms behind the game. A 5% rate swing covers the few percent the IOP's emulated 48 kHz
+-    // drifts from the device (fast at the title, slow when the EE misses vblanks) without cutting audio.
+-    constexpr size_t kRingFrames = kSpu2SampleRate / 4u;
+-    constexpr size_t kPrebufferFrames = kSpu2SampleRate / 25u;
+-    constexpr size_t kTargetLatencyFrames = kSpu2SampleRate / 10u;
+-    constexpr size_t kMaxLatencyFrames = kSpu2SampleRate / 5u;
++    // Setengah detik: potongan yang masih bisa diulang + sasaran 100 ms + ruang untuk lonjakan setelah game tersendat.
++    constexpr size_t kRingFrames = kSpu2SampleRate / 2u;
+ 
+     // raylib audio callbacks carry no user pointer.
+-    std::atomic<Spu2FrameRing *> g_activeRing{nullptr};
++    std::atomic<Spu2Peregang *> g_activeRing{nullptr};
+ 
+ #if !defined(PLATFORM_VITA)
+     void fillHostAudio(void *buffer, unsigned int frames)
+     {
+-        Spu2FrameRing *ring = g_activeRing.load(std::memory_order_acquire);
++        Spu2Peregang *ring = g_activeRing.load(std::memory_order_acquire);
+         if (!ring)
+         {
+             std::memset(buffer, 0, static_cast<size_t>(frames) * 2u * sizeof(int16_t));
+@@ -141,7 +290,7 @@ namespace
+ 
+ namespace
+ {
+-    std::atomic<uint64_t> g_pushedFrames{0};
++    std::atomic<uint64_t> g_pushedFrames{0}, g_droppedFrames{0};
+ }
+ 
+ uint64_t spu2AudioPushedFrames()
+@@ -151,19 +300,19 @@ uint64_t spu2AudioPushedFrames()
+ 
+ uint64_t spu2AudioUnderruns()
+ {
+-    const Spu2FrameRing *ring = g_activeRing.load(std::memory_order_acquire);
+-    return ring ? ring->underruns() : 0u;
++    const Spu2Peregang *ring = g_activeRing.load(std::memory_order_acquire);
++    return ring ? ring->putus() : 0u;
+ }
+ 
+ uint64_t spu2AudioLatencyDroppedFrames()
+ {
+-    const Spu2FrameRing *ring = g_activeRing.load(std::memory_order_acquire);
+-    return ring ? ring->latencyDroppedFrames() : 0u;
++    return g_droppedFrames.load(std::memory_order_relaxed);
+ }
+ 
+ struct Spu2AudioOutput::Impl
+ {
+-    Spu2FrameRing ring{kRingFrames, kPrebufferFrames, kMaxLatencyFrames, kTargetLatencyFrames};
++    Spu2FrameRing ring{kRingFrames, 0u, kRingFrames};
++    Spu2Peregang peregang{ring};
+     bool started = false;
+     bool unavailable = false;
+ #if !defined(PLATFORM_VITA)
+@@ -184,7 +333,7 @@ struct Spu2AudioOutput::Impl
+             unavailable = true;
+             return;
+         }
+-        g_activeRing.store(&ring, std::memory_order_release);
++        g_activeRing.store(&peregang, std::memory_order_release);
+         SetAudioStreamCallback(stream, &fillHostAudio);
+         PlayAudioStream(stream);
+         started = true;
+@@ -284,6 +433,6 @@ void Spu2AudioOutput::submit(const int16_t *samples, size_t frames)
+     if (m_impl->started)
+     {
+         g_pushedFrames.fetch_add(frames, std::memory_order_relaxed);
+-        m_impl->ring.push(samples, frames);
++        g_droppedFrames.fetch_add(frames - m_impl->ring.push(samples, frames), std::memory_order_relaxed);
+     }
+ }
+diff --git a/ps2xRuntime/src/lib/ps2_audio_stream.h b/ps2xRuntime/src/lib/ps2_audio_stream.h
+index e6282b5..c49031f 100644
+--- a/ps2xRuntime/src/lib/ps2_audio_stream.h
++++ b/ps2xRuntime/src/lib/ps2_audio_stream.h
+@@ -26,6 +26,16 @@ public:
+     // Returns the frames produced.
+     size_t pop(int16_t *out, size_t frames);
+ 
++    // Consumer side, for Spu2Peregang: frame i of the queue without removing it, and removal.
++    [[nodiscard]] const int16_t *frame(size_t i) const noexcept
++    {
++        return &m_samples[((m_readIndex.load(std::memory_order_relaxed) + i) % m_capacity) * 2u];
++    }
++    void discard(size_t frames) noexcept
++    {
++        m_readIndex.store((m_readIndex.load(std::memory_order_relaxed) + frames) % m_capacity, std::memory_order_release);
++    }
++
+     [[nodiscard]] size_t available() const noexcept;
+     [[nodiscard]] uint64_t underruns() const noexcept { return m_underruns.load(std::memory_order_relaxed); }
+     [[nodiscard]] uint64_t latencyDroppedFrames() const noexcept { return m_latencyDroppedFrames.load(std::memory_order_relaxed); }
+@@ -44,6 +54,32 @@ private:
+     std::atomic<uint64_t> m_latencyDroppedFrames{0};
+ };
+ 
++// Pemutar yang meregangkan waktu tanpa mengubah nada (WSOLA). Game menghasilkan suara sesuai waktunya sendiri: saat game berjalan
++// 75%, hanya ada 75% suara. Potongan 20 ms disambung di tempat yang bentuk gelombangnya paling mirip, jadi suara melambat bersama
++// game tetapi tidak pernah berlubang. Pada kecepatan penuh keluarannya sama persis dengan masukannya.
++class Spu2Peregang
++{
++public:
++    explicit Spu2Peregang(Spu2FrameRing &ring) : m_ring(ring) {}
++    void pop(int16_t *out, size_t frames);      // selalu mengisi `frames`
++    [[nodiscard]] uint64_t putus() const noexcept { return m_putus.load(std::memory_order_relaxed); }
++    [[nodiscard]] double tempo() const noexcept { return m_tempo; }
++
++    static constexpr int kPotong = 960, kSambung = 384, kCari = 480;    // 20 ms, 8 ms, +-10 ms
++    static constexpr int kSasaran = 4800, kDasar = 1900;                // antrean yang dijaga pada 100%; batas bawah tempo 0
++private:
++    bool langkah();
++    int cari(int pusat) const;
++    Spu2FrameRing &m_ring;
++    int16_t m_keluar[kPotong * 2];
++    int m_baca = kPotong;       // sudah diambil dari m_keluar
++    int m_lanjut = 0;           // letak kelanjutan alami potongan terakhir di antrean
++    double m_letak = 0.0;       // letak yang seharusnya menurut waktu
++    double m_tempo = 1.0;
++    bool m_hening = true;
++    std::atomic<uint64_t> m_putus{0};
++};
++
+ // Counters of the active host audio ring for the perf log: callbacks that found it empty, and frames
+ // skipped because the game ran more than the latency budget ahead of the device. Both are audible.
+ uint64_t spu2AudioPushedFrames();
 diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
 index 113b1b2..bdd13b1 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
